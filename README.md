@@ -1,4 +1,5 @@
 # 每日计算机论文 Idea 知识库
+<img width="2537" height="1256" alt="image" src="https://github.com/user-attachments/assets/62662041-cc0b-4db2-812c-4ca169342d6e" />
 
 本仓库用于持续沉淀每日阅读的 3 篇计算机论文，通过工作区 Skill [daily-paper-idea](./.agents/skills/daily-paper-idea/SKILL.md) 自动完成**深度调研 → 模块拆解 → 组合可行性诊断 → 跨日联想创新 → 持久化归档**，并提供零依赖的本地可视化网页与可运行实验原型。
 
