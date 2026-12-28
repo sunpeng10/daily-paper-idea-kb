@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>每日计算机论文 Idea 知识库</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js" crossorigin="anonymous"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">✦</div>
+        <div class="brand-text">
+          <div class="brand-title">每日论文 Idea</div>
+          <div class="brand-sub" id="mode-indicator">Paper Knowledge Base</div>
+        </div>
+      </div>
+
+      <button class="search-trigger" id="open-search-btn" type="button">
+        <span class="search-trigger-left">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          全局检索...
+        </span>
+        <kbd>Ctrl K</kbd>
+      </button>
+
+      <nav class="nav-group" aria-label="主导航">
+        <button class="nav-item active" data-view="ideas" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg>
+          <span>每日 Idea 报告</span>
+          <span class="nav-badge" id="nav-count-ideas">0</span>
+        </button>
+        <button class="nav-item" data-view="starred" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          <span>我的收藏</span>
+          <span class="nav-badge" id="nav-count-starred">0</span>
+        </button>
+        <button class="nav-item" data-view="papers" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>论文知识库</span>
+          <span class="nav-badge" id="nav-count-papers">0</span>
+        </button>
+        <button class="nav-item" data-view="modules" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>乐高模块库</span>
+          <span class="nav-badge" id="nav-count-modules">0</span>
+        </button>
+        <button class="nav-item" data-view="graph" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.3 10.9 15.7 7.1"/><path d="M8.3 13.1 15.7 16.9"/></svg>
+          <span>跨日知识图谱</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">日期时间线</div>
+        <div class="timeline-list" id="timeline-list"></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <button class="icon-btn" id="refresh-btn" type="button" title="重新扫描 Markdown 并刷新">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          <span>刷新数据</span>
+        </button>
+        <button class="icon-btn" id="theme-toggle-btn" type="button" title="切换浅色/深色主题">
+          <span id="theme-icon">☾</span>
+          <span id="theme-label">深色</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Mobile header -->
+    <header class="mobile-header">
+      <button class="mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="展开导航">☰</button>
+      <div class="mobile-title">每日论文 Idea</div>
+      <button class="mobile-menu-btn" id="mobile-theme-btn" type="button" aria-label="切换主题">☾</button>
+    </header>
+    <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+    <!-- Main Content -->
+    <main class="main-content" id="main-content">
+      <div class="loading-state">正在加载知识库数据...</div>
+    </main>
+  </div>
+
+  <!-- Right Preview Drawer -->
+  <div class="drawer-backdrop" id="drawer-backdrop"></div>
+  <aside class="preview-drawer" id="preview-drawer" aria-hidden="true">
+    <div class="drawer-header">
+      <div class="drawer-title-wrap" id="drawer-title-wrap"></div>
+      <button class="drawer-close" id="drawer-close-btn" type="button" aria-label="关闭预览">✕</button>
+    </div>
+    <div class="drawer-body" id="drawer-body"></div>
+  </aside>
+
+  <!-- Ctrl+K Search Modal -->
+  <div class="modal-backdrop" id="search-modal" aria-hidden="true">
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-label="全局搜索">
+      <div class="search-input-row">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="search-input" type="text" placeholder="搜索论文标题、P001、模块名、M007、Idea 关键词..." autocomplete="off" />
+        <kbd>Esc</kbd>
+      </div>
+      <div class="search-results" id="search-results"></div>
+    </div>
+  </div>
+
+  <!-- Fullscreen Mermaid Zoom Modal -->
+  <div class="modal-backdrop" id="mermaid-modal" aria-hidden="true">
+    <div class="mermaid-dialog" role="dialog" aria-modal="true" aria-label="架构图全屏查看">
+      <div class="mermaid-dialog-header">
+        <span id="mermaid-modal-title">融合架构图预览</span>
+        <div class="mermaid-controls">
+          <button class="chip-btn" id="mm-zoom-out" type="button">−</button>
+          <span class="zoom-readout" id="mm-zoom-label">100%</span>
+          <button class="chip-btn" id="mm-zoom-in" type="button">+</button>
+          <button class="chip-btn" id="mm-zoom-reset" type="button">重置</button>
+          <button class="drawer-close" id="mermaid-modal-close" type="button">✕</button>
+        </div>
+      </div>
+      <div class="mermaid-stage" id="mermaid-stage">
+        <div class="mermaid-canvas" id="mermaid-canvas"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Module Combinator Bar -->
+  <div class="combinator-bar" id="combinator-bar" aria-hidden="true">
+    <div class="combinator-inner">
+      <div class="combinator-chips" id="combinator-chips"></div>
+      <input
+        type="text"
+        id="combinator-goal-input"
+        class="combinator-input"
+        placeholder="输入目标场景/痛点（例如：Poly 多晶硅微裂纹检测，高召回下压低晶粒误报）"
+      />
+      <div class="combinator-actions">
+        <button class="btn-ghost" id="combinator-clear-btn" type="button">清空</button>
+        <button class="btn-primary" id="combinator-copy-btn" type="button">复制组合推演 Prompt</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <script src="./data.js"></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

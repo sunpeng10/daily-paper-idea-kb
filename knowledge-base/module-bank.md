@@ -1,0 +1,71 @@
+# 可复用“乐高模块”库（Reusable Module Bank）
+
+> **维护规则**：
+> - 模块编号全局唯一，严格按 `M001`, `M002`, `M003`, ... 递增。
+> - 新增模块时，按核心功能归入下方对应分类表；若现有分类不适用，归入“五、其他跨领域机制”。
+> - `即插即用度` 标注为 `高`（几乎零改动可插拔）、`中`（需轻量接口适配）、`低`（需重构训练管线或特定数据假设）。
+
+---
+
+## 一、模型架构与表征
+
+| Module ID | 模块名称 | 来源论文 | 输入 -> 输出 | 解决的核心问题 | 即插即用度 | 前置假设/开销 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| M001 | Noisy MLP Bottleneck（噪声瓶颈） | P001 | 8层编码器中间特征聚合 -> 带随机失活的瓶颈 Token 序列 | 将“重建”转化为“去噪恢复”，无需手工伪异常即可抑制恒等映射/过泛化 | 高 | 零额外参数；需与训练式解码器配合（默认 drop=0.2，Real-IAD 为 0.4） |
+| M008 | Cost Aggregation & Target-Axis-Only Upsampling Head | P003 | 低分辨率代价体 C_att + 解码特征 -> 高分辨率精细代价体 C'' | 从粗 ViT Patch 代价体恢复细粒度定位，同时保护源轴匹配分布完整性 | 中 | 需有监督匹配数据训练 |
+| M016 | Noise-Estimated Positional Bias Orthogonal Projection（噪声子空间位置偏差正交投影） | P007 | 冻结 ViT 密集特征 F + 单张高斯噪声图 -> 去偏特征 F̃ | 仅用 1 张噪声图 SVD 提取位置偏差子空间并正交剔除，消除跨图同位置误匹配 | 高 | DINOv3 显著有效（s=500），DINOv2 偏差较弱；固定位置有语义（如光伏栅线）时不可全量替换原特征 |
+| M018 | SFT-Modulated RoPE Value-Free Cross-Attention Upsampler（SFT 调制无 Value 交叉注意力上采样器） | P008 | 高清原图 I + 低清特征 F_lr + 目标网格 -> 高分辨率对齐特征 F̂_HR | 无 Value 投影凸组合保留原 VFM 度量空间，利用原图边缘消除边界混叠 | 高 | 仅 0.7M 参数；A100 上采样前向 56² 为 4.0ms/0.6GB，448² 为 94.0ms/7.7GB；强依赖 RoPE（勿先去偏） |
+| M024 | Attention QV-Proj LoRA + Confidence-Aware Anomaly Decoder（VFM 内部 LoRA 适配与置信度感知解码器） | P010 | 单张待测图 I -> 异常图 M_o + 置信度图 c + 图像分 A_o | 在 ViT Q/V/Proj 注入 LoRA(r=64) 演进内部表征并同时预测置信度，支持零样本推理 | 高 | 公开权重免训练推理 A100 约 20.5ms；KSDD 存在高 P-AUROC/低 P-F1 阈值敏感风险，须与正常库校准融合 |
+
+---
+
+## 二、注意力与高效推理
+
+| Module ID | 模块名称 | 来源论文 | 输入 -> 输出 | 解决的核心问题 | 即插即用度 | 前置假设/开销 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| M002 | Unfocused Linear Attention Decoder（失焦线性注意力解码器） | P001 | 瓶颈 Token (N×d) -> 恢复后的多层 Token (N×d) | 反向利用线性注意力“无法局部聚焦”的副效应强迫全局上下文恢复，复杂度降至 O(Nd²) | 高 | 需正常数据训练；高度随机局部纹理可能抬高正常误差 |
+| M007 | Pre-Softmax Reciprocal Cross-Attention Cost Volume（未归一化双向互惠代价体） | P003 | 图像对 (I_t, I_s) 或相似度矩阵 -> 双向互惠代价体 C' 与对应流 | 规避 Softmax 单向归一化破坏对称性，精准提取跨视图/双向互惠几何对应 | 高 | 完整 CroCo-v2 版隐含同物理场景假设（RTX 3090 224² 约 100.5 ms/对, 1.61 GB） |
+| M020 | Scope-Restricted Correlation Masking（区域作用域相关掩膜 SR） | P009 | 区域 Mask 集 M (含未分割区 m_0) + 相似度矩阵 S -> 作用域 E 与 Masked Softmax 注意力 | 聚类合并区域后构造块对角交互掩膜切断跨类污染；Table 3 证实可即插即用 | 高 | 工业微缺陷须改为异常分门控软约束，避免抹平细裂纹；低分辨率 Mask 存在量化误差 |
+| M021 | DINO Q+K Masked Correlation Reconstruction（DINO Q+K 低温掩膜相关性重构 VR） | P009 | DINO 末层 (Q_D, K_D) + 作用域 E -> 低温锐化相关性注意力 Attn | 用 DINO 的 Q_D+K_D 余弦相似度替换噪声大的 CLIP 注意力（τ=0.25） | 高 | DINO-S 亦达 74.3/43.9 近乎持平 B/8；若主干已有 DINOv2 可直接复用其 Q/K |
+| M028 | Dual-Source Self-Attention + Latent AdaIN Texture Preservation（双源注意力与潜空间 AdaIN 纹理保真 TP） | P011 | 生成潜变量/KV + 正常背景潜变量/KV + 掩膜 m -> 无缝融合潜变量 | 去噪后期注入正常背景 KV 并做 Masked AdaIN 色调纹理对齐，消除人工贴片痕迹 | 高 | 完整扩散版依赖 DDIM Inversion 缓存；非扩散场景可迁移为局部均值方差/频域纹理融合 |
+
+---
+
+## 三、训练策略与目标函数
+
+| Module ID | 模块名称 | 来源论文 | 输入 -> 输出 | 解决的核心问题 | 即插即用度 | 前置假设/开销 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| M003 | Loose Group-to-Group Reconstruction + Hard-Mining Global Cosine Loss | P001 | 编码器/解码器 8 层特征图 -> 标量训练损失 / 2组余弦异常图 | 放宽层间逐层对齐并缩放批内易重建点梯度至 0.1×，加大解码器模仿难度 | 中 | 适用于柱状同构 ViT 层；**必须与 M001（NB）联用**，单独用反而掉点 |
+| M010 | IoU-Gated Self-Denoising Distillation（IoU 门控自去噪蒸馏头 UnionSeg） | P004 | 图像 / 冻结 DINO ViT-S/8 特征 -> 连续前景置信度图 U_seg^s ∈ (0,1) 与二值 Mask | 用单层 1×1 卷积 + IoU 门控动态自纠错标签蒸馏慢速图割集成，兼得高精确率与极速推理 | 高 | Table 6 实测 125 FPS（比 UnionCut 快 1250×）；可复用已训练权重，DUTS-TR 蒸馏仅 600 iter |
+| M019 | Resolution-Agnostic Downsampled-Input Self-Supervision（分辨率无关下采样自监督蒸馏目标） | P008 | 成对图像 (I_low, I) + 冻结基础模型 VFM -> Cosine + L2 特征蒸馏损失 | 无需下游标注或高清伪标签即可训练通用特征上采样器，支持极端倍率外推（8²→896²） | 高 | 公开权重可免训练复用；垂直工业域微调时须警惕高频噪声伪边界 |
+| M025 | Self-Predicted Confidence-Weighted Pixel Loss（自预测置信度加权像素损失） | P010 | (M_o, M_GT) + 解码器置信度图 c -> 标量分割损失 L_seg | 按 L_base·(1+e^c) - αlog(1+e^c) 自动降权模糊/噪声合成掩膜像素（α=0.1, β=5） | 高 | 需解码器多输出 1 通道 c；Table 5 单独贡献 P-AUROC +2.0 / P-F1 +6.3 |
+| M026 | Sinkhorn Optimal-Transport Defect Feature Alignment（Sinkhorn 最优传输缺陷特征对齐 FA） | P011 | 参考缺陷特征集 V^ref + 生成缺陷特征集 V^gen -> 可微传输能量 L_FA | 替代均值余弦相似度保留不同形状掩膜下的细粒度结构分布（Table 6 Acc +12.92） | 中 | 开销随掩膜 token 数二次增长；需先局部裁剪放大处理极小缺陷 |
+| M029 | IQR-Saturated Soft Confident Learning Weighting（IQR 饱和反比样本软降权） | P012 | 每样本异常分 a_θ(x_i) + 样本损失 -> 权重 w_i ∈ (0,1] 与加权损失 | 基于 IQR 阈值 t=Q3+κ(Q3-Q1) 动态压低可疑/边界/不确定标注样本梯度 | 高 | 开销极低，可直接处理 ELPV 0.333/0.666 标注；宽分布正常纹理建议设权重下界防误报 |
+| M030 | Loss-Covariance Adaptive Regularization + MAML Outer Loop（损失协方差自适应正则与元学习稳定器） | P012 | 互斥任务损失 (L_train, L_val) -> 自适应 L2 系数 λ(Σ) 与外环更新 | 以 det(Σ) 衡量训练-验证波动并增强 L2 正则，避免对软权重自证实过拟合 | 中 | 完整版需划分互斥任务并双层更新（Table 5 移除掉点 2.4）；轻量版可仅保留定期验证集正则 |
+
+---
+
+## 四、数据、对齐、Agent 与系统
+
+| Module ID | 模块名称 | 来源论文 | 输入 -> 输出 | 解决的核心问题 | 即插即用度 | 前置假设/开销 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| M004 | Match-of-Thought（MoT 思维匹配规则生成） | P002 | 少量正常图 + 约束文本 -> 兴趣词表（含背景）+ 组合匹配规则 | 将高层逻辑规划与测试期视觉检测解耦，规避直接用 LMM 推理产生的计数/空间幻觉 | 高 | 需领域对象可被自然语言明确描述；离线一次性调用 GPT-4V |
+| M012 | Heuristic-Pruned Bottom-Up Pairwise Mask Tournament（启发式初筛 + 自底向上成对锦标赛选模 SMS） | P005 | 原图 I + 候选 Mask 集合 + 相似度图 sim_i -> 最终优选 Mask m̂ | 以自相似相关性加边界接触率初筛 Top-K，再自底向上成对比较，减少多候选一次选择幻觉 | 高 | 排序框架与裁判解耦；原版 Qwen2.5-VL-7B 耗时 30.59s/图（17.90 GB），轻量部署需换用视觉双证据打分器 |
+| M023 | 3-Stage Synthetic Generator + DINOv2 Feature-Diff Filter（三阶段缺陷合成与特征差分质检过滤器） | P010 | 成对图 (I, I_a) + 冻结 DINOv2 -> 过滤后异常图与二值 Mask M | 计算成对 DINOv2 余弦距离 max(M_d)>T (T=0.3) 自动剔除约 30% 失效样本并提取 Mask | 高 | 过滤器可独立脱离 FLUX 接入任意合成流；Table 5 移除后 P-AUC 暴跌 14.6 点 |
+
+---
+
+## 五、其他跨领域机制
+
+| Module ID | 模块名称 | 来源论文 | 输入 -> 输出 | 解决的核心问题 | 即插即用度 | 前置假设/开销 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| M005 | Interest-Granularity Hungarian Bipartite Matcher | P002 | 查询图区域特征集 P, 正常库特征集 Q -> 最小权匹配平均距离 s_in | 用匈牙利算法重述区域集合匹配，同时兼顾结构与组成/数量逻辑异常 | 中 | 默认依赖 SAM+CLIP 开放词表分割；无语义纹理可改用超像素/邻域集合 |
+| M006 | Validation-Statistics Z-Score + Sigmoid Score Calibration | P002 | 多分支原始异常分 + 正常验证集 -> 对齐到 (0,1) 的标准化分 | 统一异构检测分支（如检索/重建/区域）量纲；原 max 为 OR 门，抑噪需改为门控加权 | 高 | 需干净的正常验证集统计无偏均值与标准差 (μ, σ) |
+| M009 | Unit-Voter Min-Cut Ensemble Foreground Union（全 Patch 种子图割集成前景先验） | P004 | 冻结 DINO 最后层 Key 特征 (28×28×d) -> 连续前景热图 H / 二值 Mask U_cut | 以全部 784 个 Patch 为种子并行运行 min-cut 弱分类器投票聚合反转，取代脆弱启发式前景先验 | 高 | Table 6 实测 0.1 FPS（~10 s/图），仅适合小规模 dev 对照；依赖显著前景物体假设 |
+| M011 | Feature-Coherence Part Composition（特征一致性迭代部件整合 PC） | P005 | Patch 特征 X + 初始聚类二值图 Y_c -> 收敛的软/二值对象区域图 | 按距前背景质心 L2 距离差迭代软更新，最小化类内紧致度减类间分离度能量，合并碎片化目标部件 | 高 | 无训练、DINOv2 PCA-16 后迭代收敛快；易受初始背景簇噪声影响，可与外部环境锚点结合 |
+| M013 | Global-to-Local Background Prototype Retrieval（全局到局部背景原型检索 G2L） | P006 | 查询图 Patch 特征 F + 外部环境库 (P^g, P^l) -> 粗/精背景相似度图与 Mask | 先用 Top-N 全局原型初筛，再以粗掩膜池化特征检索 Top-K 风格匹配子库做局部细检，平衡精度与效率 | 高 | 可直接复用公开环境图像或替换为真实正常样本库，无需重跑 48GB DiffPro（检索约 12GB） |
+| M014 | Contrastive Self-Retrieval Refinement（图内前背景对比自检索 SR） | P006 | 查询图特征 F + 外部粗背景 Mask M_1 -> 对比相似度图 S^s 与精修 Mask M_2 | 用外部掩膜在图内池化背景与前景原型并取余弦差值，弥合外部原型库与真实目标图间的分布域偏移 | 高 | 零额外参数纯矩阵运算；隐含图内同时存在前景与背景假设，纯正常图易放大纹理涨落 |
+| M015 | KDE-AT Bimodal Inter-Peak Adaptive Thresholding（核密度估计双峰谷底自适应阈值） | P006 | 一维相似度分布 S -> 逐图自适应二值化阈值 τ* | 高斯 KDE（Scott 带宽）拟合密度曲线并取双峰谷底极小值，消除全局固定阈值超参搜索 | 中 | 强依赖前背景共存的双峰分布假设；纯正常工业图（单峰）下失效，须改用 M006 Z-Score |
+| M017 | Dual-Space Multiplicative Cluster Aggregation（双空间乘法簇聚合与反向近邻定位） | P007 | 原始特征 F^t + 去偏特征 (F̃^t, F̃^r) + 参考掩膜 M^r -> 聚合后目标 Mask | 原特征凝聚聚类（τ=0.6）保内聚，去偏特征反向近邻滤背景，以 S_k = s_cross × s_intra 乘法融合（α=0.2） | 高 | 无需 SAM2，可作纹理区域提议；强跨图匹配前提下表现最佳 |
+| M022 | Mask-Guided Intra-Region Mode Purification（掩膜内众数投票修正 MC） | P009 | 粗预测图 pred + 区域 Mask M -> 区域一致预测图 | 对每个分割区域 m_i (i>0) 执行众数投票消除碎片化噪声 | 高 | 仅适合自然语义分割；工业微缺陷检测下会直接抹除极细裂纹，必须禁用或改为软平滑 |
+| M027 | Adaptive Anomaly Mask Unchanged-Region Guidance（自适应遗漏缺陷掩膜引导 AAM） | P011 | 正常图 x^n + 中间生成图 x_t^gen + 掩膜 m^gen -> 遗漏子掩膜 m_t^aam 与 L_AAM | 像素差分定位掩膜内尚未变化的小/窄漏生区并追加对齐梯度（Table 6 P-AUC +0.8） | 中 | 仅去噪前 3/5 步开启防伪影；思想可迁入合成损失中强化弱响应细裂纹区域 |

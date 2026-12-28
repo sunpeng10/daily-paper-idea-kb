@@ -1,0 +1,26 @@
+# 本地 PDF 原件（当前 12 篇约 105 MB，且随每日积累持续增长）
+# 默认排除以避免仓库膨胀及第三方论文版权问题；论文卡均保留官方原文链接。
+# 如推送至私有仓库且希望同步备份 PDF，可注释下一行（大文件建议配合 Git LFS）。
+pdfs/**/*.pdf
+pdfs/*.pdf
+!pdfs/.gitkeep
+
+# Python 缓存与虚拟环境
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+
+# Node、系统与编辑器临时文件
+node_modules/
+*.log
+*.tmp.*
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.zip
+dist/

@@ -1,0 +1,44 @@
+{
+  "2026-12-25#idea-1": {
+    "status": "pending",
+    "note": "",
+    "starred": false,
+    "updatedAt": "2026-12-25T06:24:30.385Z"
+  },
+  "2026-12-26#idea-3": {
+    "status": "pending",
+    "note": "",
+    "starred": false,
+    "updatedAt": "2026-12-26T13:29:24.489Z"
+  },
+  "2026-12-26#idea-2": {
+    "status": "pending",
+    "note": "",
+    "starred": true,
+    "updatedAt": "2026-12-26T13:29:28.838Z"
+  },
+  "2026-12-27#idea-2": {
+    "status": "rejected",
+    "note": "",
+    "starred": false,
+    "updatedAt": "2026-12-27T10:13:42.935Z"
+  },
+  "2026-12-27#idea-3": {
+    "status": "pending",
+    "note": "",
+    "starred": true,
+    "updatedAt": "2026-12-27T10:15:20.339Z"
+  },
+  "2026-12-26#idea-1": {
+    "status": "pending",
+    "note": "",
+    "starred": true,
+    "updatedAt": "2026-12-27T10:16:24.016Z"
+  },
+  "2026-12-28#idea-1": {
+    "status": "pending",
+    "note": "",
+    "starred": true,
+    "updatedAt": "2026-12-28T10:10:48.134Z"
+  }
+}

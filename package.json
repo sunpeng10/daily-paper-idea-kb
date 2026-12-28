@@ -1,0 +1,15 @@
+{
+  "name": "daily-paper-idea-kb",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "每日计算机论文深度调研、乐高模块库与跨日 Idea 创新可视化知识库",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "node scripts/build-data.mjs",
+    "start": "node scripts/serve.mjs",
+    "open": "node scripts/serve.mjs --open"
+  }
+}
