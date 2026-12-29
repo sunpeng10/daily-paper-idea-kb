@@ -118,7 +118,13 @@ description: >-
    - 确认所有 Mermaid 节点标签符合引号转义规范。
    - 确认未出现任何编造的实验指标、公式或未经核实的引用。
    - 自动运行 `node scripts/build-data.mjs` 刷新 `web/data.json` 与 `web/data.js`，确保本地可视化网页与最新笔记零延迟同步。
+   - 同步更新 `README.md` 顶部的知识库概览统计（论文篇数、模块总数、报告期数与日期范围）。
+   - **Git 与 GitHub 自动归档同步**：确认已配置远程仓库后，先检查 `git status` 确保无 `.pdf` 或 `__pycache__` 等忽略文件混入，再依次执行：
+     1. `git add .`
+     2. `git commit -m "docs: add YYYY-MM-DD daily papers (Pxxx-Pxxx) & ideas"`
+     3. `git push`（若因网络或凭据失败，保留本地提交并如实提示用户处理）
 2. **对话回复格式**：
    - 简要汇报：今日组合可行性总评 + Top Idea 核心亮点 + 跨日联动了哪些历史资产。
    - 若有任何论文处于 `Abstract/Secondary（建议补传 PDF）` 状态，**显著提醒用户补传该篇 PDF**（并说明缺少哪些关键信息）。
+   - 简要说明本次 Git 提交与 GitHub 推送结果（commit hash / 变更概览）。
    - 提供新生成每日报告与各论文笔记卡的可点击 `file://` 链接。

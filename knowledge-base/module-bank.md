@@ -16,6 +16,8 @@
 | M016 | Noise-Estimated Positional Bias Orthogonal Projection（噪声子空间位置偏差正交投影） | P007 | 冻结 ViT 密集特征 F + 单张高斯噪声图 -> 去偏特征 F̃ | 仅用 1 张噪声图 SVD 提取位置偏差子空间并正交剔除，消除跨图同位置误匹配 | 高 | DINOv3 显著有效（s=500），DINOv2 偏差较弱；固定位置有语义（如光伏栅线）时不可全量替换原特征 |
 | M018 | SFT-Modulated RoPE Value-Free Cross-Attention Upsampler（SFT 调制无 Value 交叉注意力上采样器） | P008 | 高清原图 I + 低清特征 F_lr + 目标网格 -> 高分辨率对齐特征 F̂_HR | 无 Value 投影凸组合保留原 VFM 度量空间，利用原图边缘消除边界混叠 | 高 | 仅 0.7M 参数；A100 上采样前向 56² 为 4.0ms/0.6GB，448² 为 94.0ms/7.7GB；强依赖 RoPE（勿先去偏） |
 | M024 | Attention QV-Proj LoRA + Confidence-Aware Anomaly Decoder（VFM 内部 LoRA 适配与置信度感知解码器） | P010 | 单张待测图 I -> 异常图 M_o + 置信度图 c + 图像分 A_o | 在 ViT Q/V/Proj 注入 LoRA(r=64) 演进内部表征并同时预测置信度，支持零样本推理 | 高 | 公开权重免训练推理 A100 约 20.5ms；KSDD 存在高 P-AUROC/低 P-F1 阈值敏感风险，须与正常库校准融合 |
+| M033 | Residual-Feature Learnable KV-Subtraction Projector（残差特征可学习 KV 减法注意力投影器） | P014 | 多层残差特征 r^l -> 高判别异常表征 z^l | 以 Nr=2048 可学习参考向量作 K/V、输入作 Q 做单层交叉注意力后减法残差剥离正常分布 | 高 | DINOv2-B 版 21.3M 参数/137.7G FLOPs（224²）；公开权重绑死 DINOv2-B 不可直接用于 S/14 缓存 |
+| M036 | Single-Image INP Extractor & Coherence Loss（单图内在正常原型提取器与一致性约束） | P015 | 多层 Patch 特征 F_Q -> M=6 个内在原型 P 与距离图 d_i | 少量可学习 Query 从待测图自身聚合主流正常纹理，并由最近原型余弦均值防吸入异常 | 高 | 隐含局部异常假设；遇大面积/重复缺陷或同分布逻辑异常易将异常吸入原型，须外部锚定 |
 
 ---
 
@@ -28,6 +30,8 @@
 | M020 | Scope-Restricted Correlation Masking（区域作用域相关掩膜 SR） | P009 | 区域 Mask 集 M (含未分割区 m_0) + 相似度矩阵 S -> 作用域 E 与 Masked Softmax 注意力 | 聚类合并区域后构造块对角交互掩膜切断跨类污染；Table 3 证实可即插即用 | 高 | 工业微缺陷须改为异常分门控软约束，避免抹平细裂纹；低分辨率 Mask 存在量化误差 |
 | M021 | DINO Q+K Masked Correlation Reconstruction（DINO Q+K 低温掩膜相关性重构 VR） | P009 | DINO 末层 (Q_D, K_D) + 作用域 E -> 低温锐化相关性注意力 Attn | 用 DINO 的 Q_D+K_D 余弦相似度替换噪声大的 CLIP 注意力（τ=0.25） | 高 | DINO-S 亦达 74.3/43.9 近乎持平 B/8；若主干已有 DINOv2 可直接复用其 Q/K |
 | M028 | Dual-Source Self-Attention + Latent AdaIN Texture Preservation（双源注意力与潜空间 AdaIN 纹理保真 TP） | P011 | 生成潜变量/KV + 正常背景潜变量/KV + 掩膜 m -> 无缝融合潜变量 | 去噪后期注入正常背景 KV 并做 Masked AdaIN 色调纹理对齐，消除人工贴片痕迹 | 高 | 完整扩散版依赖 DDIM Inversion 缓存；非扩散场景可迁移为局部均值方差/频域纹理融合 |
+| M032 | Sequential Coreset Sampling Dual-Bank + Loose Similarity（SCS 顺序核心集双库与宽松相似度 LS） | P013 | 流式 Patch 特征 F_test + 双记忆库 (M_F, M_S) -> 定长双库与校准相似度 | 按前序最大余弦去冗余维持槽位稳定，再按 Top-Y%（1%）分位归一化截断补偿余弦连乘衰减 | 高 | RTX 3090 下 N_I,max=1000 仅 4520 MB/61.2 ms；Y% 过大（>2%）易拉低异常对比度 |
+| M037 | Residual-Free ReLU INP-Guided Decoder（去残差 ReLU 原型引导线性复杂度解码器） | P015 | 上层特征 f_D^(l-1) + 原型 P -> 重建特征 f_D^l | 将 K/V 锁死在 M=6 个正常原型上并移除首条残差连接、启用 ReLU 注意力，根除恒等映射 | 高 | 较标准自注意力 MACs 降 130.7×、K/V/A 显存降 ~128×；可直接替换 P001 M002 解码器 |
 
 ---
 
@@ -42,6 +46,8 @@
 | M026 | Sinkhorn Optimal-Transport Defect Feature Alignment（Sinkhorn 最优传输缺陷特征对齐 FA） | P011 | 参考缺陷特征集 V^ref + 生成缺陷特征集 V^gen -> 可微传输能量 L_FA | 替代均值余弦相似度保留不同形状掩膜下的细粒度结构分布（Table 6 Acc +12.92） | 中 | 开销随掩膜 token 数二次增长；需先局部裁剪放大处理极小缺陷 |
 | M029 | IQR-Saturated Soft Confident Learning Weighting（IQR 饱和反比样本软降权） | P012 | 每样本异常分 a_θ(x_i) + 样本损失 -> 权重 w_i ∈ (0,1] 与加权损失 | 基于 IQR 阈值 t=Q3+κ(Q3-Q1) 动态压低可疑/边界/不确定标注样本梯度 | 高 | 开销极低，可直接处理 ELPV 0.333/0.666 标注；宽分布正常纹理建议设权重下界防误报 |
 | M030 | Loss-Covariance Adaptive Regularization + MAML Outer Loop（损失协方差自适应正则与元学习稳定器） | P012 | 互斥任务损失 (L_train, L_val) -> 自适应 L2 系数 λ(Σ) 与外环更新 | 以 det(Σ) 衡量训练-验证波动并增强 L2 正则，避免对软权重自证实过拟合 | 中 | 完整版需划分互斥任务并双层更新（Table 5 移除掉点 2.4）；轻量版可仅保留定期验证集正则 |
+| M034 | Center-Shifted Angle + One-Sided Pseudo-Huber Norm Contrastive Pretraining（中心平移角度与单边范数对比目标） | P014 | 带正常/异常掩膜的多层特征 -> 对比损失与无参 FeatureNorm 分数 | 减正常中心算角度对比并配合超球单边收缩/推出（r=0.4, Δr=0.75），支持直接取 L2 范数打分 | 中 | 预训练须冻结主干（解冻即崩塌）且需大规模掩膜异常数据；公开权重可直接推理 |
+| M038 | Relative-Error Soft Mining Loss（相对重建误差连续软挖掘损失） | P015 | 编码/解码特征 (f_Q^l, f_D^l) -> 温度幂次重加权余弦损失 L_sm | 按 w^l=(M^l/u(M^l))^γ（γ=3.0）连续放大难重建正常区域梯度，收窄正常与异常分布重叠 | 高 | 纯损失函数替换，升级 P001 M003 硬阈值 0.1× 缩放；须搭配防恒等映射瓶颈/解码器 |
 
 ---
 
@@ -69,3 +75,5 @@
 | M017 | Dual-Space Multiplicative Cluster Aggregation（双空间乘法簇聚合与反向近邻定位） | P007 | 原始特征 F^t + 去偏特征 (F̃^t, F̃^r) + 参考掩膜 M^r -> 聚合后目标 Mask | 原特征凝聚聚类（τ=0.6）保内聚，去偏特征反向近邻滤背景，以 S_k = s_cross × s_intra 乘法融合（α=0.2） | 高 | 无需 SAM2，可作纹理区域提议；强跨图匹配前提下表现最佳 |
 | M022 | Mask-Guided Intra-Region Mode Purification（掩膜内众数投票修正 MC） | P009 | 粗预测图 pred + 区域 Mask M -> 区域一致预测图 | 对每个分割区域 m_i (i>0) 执行众数投票消除碎片化噪声 | 高 | 仅适合自然语义分割；工业微缺陷检测下会直接抹除极细裂纹，必须禁用或改为软平滑 |
 | M027 | Adaptive Anomaly Mask Unchanged-Region Guidance（自适应遗漏缺陷掩膜引导 AAM） | P011 | 正常图 x^n + 中间生成图 x_t^gen + 掩膜 m^gen -> 遗漏子掩膜 m_t^aam 与 L_AAM | 像素差分定位掩膜内尚未变化的小/窄漏生区并追加对齐梯度（Table 6 P-AUC +0.8） | 中 | 仅去噪前 3/5 步开启防伪影；思想可迁入合成损失中强化弱响应细裂纹区域 |
+| M031 | Cross-Image Top-X% Support Rarity Scorer（跨图独立支持度 Top-X% 稀有度评分） | P013 | 查询 Patch 特征 + 逐图分桶参考库 {F_i} -> 稀有度异常分 ∈ (0,1) | 对每张独立参考图取最大余弦相似度得向量 s_m，取 Top-X%（30%）均值并取反衡量跨图共支持度 | 高 | 纯矩阵运算可直接接入 DINOv2 缓存；罕见正常批次若用全局 X% 易误伤，宜先按风格分桶 |
+| M035 | Grid-Codebook KL Semantic-Aligned Reference Matcher（网格码本 KL 语义对齐参考检索） | P014 | 待测图 I + 正常参考库 {I_i} -> Top-K 对齐参考图索引 | ResNet-18 一层特征分 5×5 网格聚 5 类建直方图，用块内最大 KL 散度均值检索对齐参考 | 高 | 仅约 0.1 GFLOPs，正常直方图可离线缓存；在形态变异大的工业图上缓解 8-shot 随机参考敏感 |

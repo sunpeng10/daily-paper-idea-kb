@@ -1,12 +1,12 @@
 window.__DAILY_IDEA_DATA__ = {
-  "generatedAt": "2026-12-28T13:13:22.755Z",
+  "generatedAt": "2026-12-29T03:53:35.766Z",
   "stats": {
-    "paperCount": 12,
-    "moduleCount": 30,
-    "reportCount": 4,
-    "ideaCount": 12,
-    "crossDayIdeaCount": 9,
-    "starredCount": 4,
+    "paperCount": 15,
+    "moduleCount": 38,
+    "reportCount": 5,
+    "ideaCount": 15,
+    "crossDayIdeaCount": 12,
+    "starredCount": 3,
     "runningCount": 0,
     "validatedCount": 0
   },
@@ -434,6 +434,120 @@ window.__DAILY_IDEA_DATA__ = {
         "M030"
       ],
       "bodyMarkdown": "# P012 · CoMet（面向真实无监督异常检测的置信元学习）\n\n> **一句话定位（TL;DR）**：针对所谓“无监督 AD”实际要求人工剔除全部异常（本质是半监督）、一旦训练集混入少量缺陷或边界样本就会高估正常协方差并导致漏检的痛点 → 提出模型无关的 **Soft Confident Learning（IQR 饱和反比软降权）** + **基于训练/验证损失协方差行列式的自适应正则 MAML** → 在 KSDD2 表面缺陷上 DifferNet 从 `91.5%` 升至 **`94.9%`**、VIADUCT 上 SimpleNet 从 `87.1%` 升至 **`90.3%`**，且训练集污染达 `10%` 时 AUROC 仍极稳定。\n> **信息覆盖度**：`Full PDF`（已核对 ICCV 2025 正文 10 页，含 Eqs. 1–16、Figs. 1–5、Tables 1–5；另注明仓库环境依赖来自用户摘录并单独标注；开源代码：https://github.com/aqeeelmirza/CoMet ）。\n\n---\n\n## 1. 核心痛点与研究背景\n\n- **现有范式的本质瓶颈**：\n  - 传统 UAD 假设训练集 100% 为干净正常样本；一旦漏网混入少量真实缺陷或靠近边界的噪声样本，模型会过度扩大正常分布的协方差（Fig. 1），把测试期真缺陷错误吞入正常域造成漏检（False Negatives）。\n  - 仅依赖单阶段自信度加权容易在训练集和验证集重合时产生自证实过拟合与训练震荡。\n- **本文切入假设 / 核心洞察（Key Insight）**：\n  - 真正的工业无监督学习应允许训练集“不纯净”（混有少量异常或不确定标注样本），通过**每轮动态压低高异常分样本的梯度权重**来逼近干净边界；\n  - 将训练集拆分为互斥元任务，利用**训练/验证损失协方差矩阵 $\\Sigma$ 的行列式 $\\det(\\Sigma)$** 度量模型泛化不确定性并动态调节 L2 正则强度，稳住重加权优化。\n\n---\n\n## 2. 方法拆解与可复用“乐高模块”清单\n\n**模型无关（Model-Agnostic）包装框架**（原文接入 DifferNet/NF 与 SimpleNet 验证；RTX 4090、`256²`、180 epochs、bs=192、lr=$2\\times 10^{-4}$）：\n1. **数据不确定性 · Soft Confident Learning（Sec. 3.2.1, Eqs. 1–3）**：\n   - 基于当前异常分 $a_\\theta(x_i)$ 与四分位距（IQR）异常值阈值 $t = Q_3 + \\kappa(Q_3 - Q_1)$（Eq. 2），赋予饱和反比权重：\n     $w_i = \\min(1, t / a_\\theta(x_i))$（Eq. 1）；\n   - 加权数据损失：$\\mathcal{L}_{\\text{data}}(\\theta) = \\sum_{i=1}^N w_i \\cdot \\mathcal{L}_{AD}(x_i|\\theta)$（Eq. 3）。\n2. **模型不确定性 · 损失协方差自适应正则（Sec. 3.2.2, Eqs. 4–6）**：\n   - 构造训练/验证损失 $2\\times 2$ 协方差矩阵 $\\Sigma$（Eq. 4），动态权重衰减 $\\lambda(\\Sigma) = \\lambda_0\\cdot(1 + \\gamma\\cdot\\det(\\Sigma))$（Eq. 5）；\n   - 联合目标：$\\mathcal{L}_{SCL}(\\theta) = \\sum_{i=1}^N w_i \\cdot \\mathcal{L}_{AD}(x_i|\\theta) + \\lambda(\\Sigma)\\|\\theta\\|_2^2$（Eq. 6）。\n3. **MAML 双层优化（Sec. 3.3, Eqs. 7–9）**：\n   - 随机划分为 $n$ 个互斥任务，每次取 $T_i$ 训练、$-T_i$ 验证；内环 $\\theta' = \\theta - \\alpha\\nabla_\\theta\\mathcal{L}_{\\text{train}}(\\theta)$（$\\alpha=10^{-4}$，Eq. 7），外环 $\\theta\\leftarrow\\theta - \\beta\\nabla_\\theta\\mathcal{L}_{\\text{meta}}(\\theta')$（$\\beta=2\\times 10^{-4}$，Eq. 8–9）。\n\n| Module ID | 模块名称 | 输入 -> 输出接口 | 核心机制简述 | 即插即用度 | 依赖假设与额外开销 |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| M029 | IQR-Saturated Soft Confident Learning Weighting（IQR 饱和反比样本软降权） | `每样本异常分 a_θ(x_i) + 批/轮样本损失` -> `权重 w_i ∈ (0,1] 与加权损失 L_data` | 用 IQR 阈值 $t=Q_3+\\kappa(Q_3-Q_1)$ 计算 $w_i=\\min(1, t/a_\\theta(x_i))$，零硬剔除开销地压低可疑/边界/不确定标注样本的梯度影响。 | 高（**可直接用于处理 ELPV `0.333/0.666` 不确定标注或脏正常库**） | 极低额外计算；**关键风险**：在罕见正常多晶晶粒上可能误压低真实正常样本权重（需设下界 $w_{\\min}$ 防精准率滑坡，见 Table 4）。 |\n| M030 | Loss-Covariance Adaptive Regularization + MAML Outer Loop（损失协方差自适应正则与元学习稳定器） | `互斥子任务损失向量 (L_train, L_val)` -> `自适应 L2 系数 λ(Σ) 与外环更新` | 以 $\\det(\\Sigma)$ 衡量训练-验证波动，波动越大自动加强 L2 正则防止对软权重过拟合；**Table 5 中移除 ML 导致 CoMet-NF 掉点 2.4 个点**。 | 中（MAML 双层开销高于常规 SGD，轻量版可仅保留定期验证集 $\\lambda(\\Sigma)$ 正则） | 完整版需划分 $n$ 个互斥任务并做二阶/双层更新，训练时长显著高于单环。 |\n\n> **工程环境备注（用户摘录，非正文 PDF 核心表）**：Python 3.8、Torch 1.12.1，提供完整训练脚本；原文 RTX 4090 训练 180 epochs。\n\n---\n\n## 3. 核心实验结果与关键消融发现\n\n- **Table 1（MVTec-AD, I-AUROC / P-AUROC）**：DifferNet `94.9 / 96.0` → **`CoMet-NF 99.2 / 98.1`**（**+4.3**）；SimpleNet `99.6 / 98.1` → **`CoMet-SN 99.7 / 98.3`**。\n- **Table 2（VIADUCT 49 类 × 5 视角）**：DifferNet `76.2 / 80.9` → **`CoMet-NF 83.5 / 81.5`**（**+7.3**）；SimpleNet `87.1 / 92.5` → **`CoMet-SN 90.3 / 97.0`**（I-AUC `+3.2` / P-AUC `+4.5`）。\n- **Table 3（KSDD2 工业表面缺陷）**：DifferNet `91.5 / 92.1` → **`CoMet-NF 94.9 / 93.4`**（超越抗噪专门方法 MLD-IR `94.3 / 92.6`）；SimpleNet `91.7 / 93.0` → **`CoMet-SN 92.2 / 93.4`**。\n- **Table 4（极其关键的 Precision–Recall 权衡）**：\n  - MVTec `DifferNet → CoMet-NF`：Precision `95.6 → 92.5`，**Recall `76.4 → 93.4`**，F1 `84.9 → 92.9`；\n  - VIADUCT `DifferNet → CoMet-NF`：P `79.1 → 77.1`，**R `70.3 → 90.8`**，F1 `74.4 → 83.4`；\n  - KSDD2 `DifferNet → CoMet-NF`：P `90.9 → 87.4`，**R `87.5 → 94.3`**，F1 `89.2 → 90.7`；\n  - KSDD2 `SimpleNet → CoMet-SN`：P `96.2 → 96.0`，R `70.0 → 70.3`，F1 `81.0 → 81.2`。\n- **Table 5（组件消融，MVTec I-AUROC，CoMet-NF / CoMet-SN）**：\n  - 基线（无 SCL 无 ML）：`94.9 / 99.4`\n  - 仅 SCL（**w/o ML**）：`96.8 / 99.4`（NF 掉点 `2.4`，证实元学习防止自证实过拟合！）\n  - **w/o SCL on Data & Model**：`97.2 / 99.5`\n  - **w/o SCL on Data**：`97.9 / 99.5`\n  - **Full CoMet**：**`99.2 / 99.7`**\n- **Fig. 5（0%→10% 异常污染鲁棒性）**：在 MVTec-AD 与 KSDD2 上污染升至 10% 时 AUROC 退化极小，全面优于 IRP 与 MLD-IR。\n\n---\n\n## 4. 局限性与未解痛点（未来组合挂钩点）\n\n1. **显著抬高召回率的同时会小幅牺牲精确率（Table 4）**：论文机制刻意压低靠近边界的样本权重，在多晶硅（Poly）这种**正常晶粒本身分布极宽**的数据上，若不加权重下界（$w_{\\min}$），容易把罕见正常晶粒一并压低，反而导致正常区域误报（FP）小幅上升。（*潜在补强方向：引入权重下界 $w_i = \\max(w_{\\min}, \\min(1, t/a_i))$ 并搭配 **P006 `M013`** 晶粒原型库验证。*）\n2. **仅适用于梯度训练式模型，对纯零样本检索基线不直接生效**：MAML 双层优化也有额外训练开销。（*潜在补强方向：在训练式 `P001`（Dinomaly）或轻量监督头分支中启用 `M029` + 简化版 `M030`；针对 ELPV `0.333/0.666` 不确定标注直接映射为软标签权重。*）\n\n---\n\n## 5. 跨论文联想线索\n\n- **与今日其他论文的连接点**：\n  - 与 **P010（AnomalyVFM）**：互补形成**图像/样本级置信降权（`M029`）× 像素级置信降权（`M025`）**的双层抗噪训练机制。\n  - 与 **P011（TF-IDG）**：对合成数据集中残留的少量低质/失真样本执行软权重衰减，避免极端伪影主导梯度。\n- **与历史知识库的联想点**：\n  - 与 **P001（Dinomaly）**（`M001`–`M003`）：Dinomaly 假设训练库完全干净；直接注入 `M029` + 轻量化 `M030` 可将 Dinomaly 升级为适应未清洗产线正常库的稳健重建版本（`CoMet-Dinomaly`）。\n  - 与 **P002（LogSAD）** `M006`（正常验证集 Z-Score 校准）：在多晶硅正常库存在轻微污染时，需先核查验证集本身干净度再估计 $(\\mu, \\sigma)$。\n- **值得关注的相关工作 / 代码仓库**：`https://github.com/aqeeelmirza/CoMet`；关联 MLD-IR（ECCV 2025）、IRP（VISIGRAPP 2025）、SimpleNet（CVPR 2023）、DifferNet（WACV 2021）。\n"
+    },
+    {
+      "id": "P013",
+      "file": "knowledge-base/papers/P013_2026-12-29_rareclip.md",
+      "dateAdded": "2026-12-29",
+      "title": "RareCLIP: Rarity-aware Online Zero-shot Industrial Anomaly Detection",
+      "shortTitle": "RareCLIP（稀有度感知的在线零样本工业异常检测）",
+      "authors": "Jianfang He et al.",
+      "venueYear": "ICCV 2025",
+      "sourceUrl": "https://openaccess.thecvf.com/content/ICCV2025/papers/He_RareCLIP_Rarity-aware_Online_Zero-shot_Industrial_Anomaly_Detection_ICCV_2025_paper.pdf",
+      "pdfPath": "pdfs/2026.12.29/He_RareCLIP_Rarity-aware_Online_Zero-shot_Industrial_Anomaly_Detection_ICCV_2025_paper.pdf",
+      "pdfExists": true,
+      "pdfUrl": "/pdfs/2026.12.29/He_RareCLIP_Rarity-aware_Online_Zero-shot_Industrial_Anomaly_Detection_ICCV_2025_paper.pdf",
+      "sourceFidelity": "Full PDF",
+      "domains": [
+        "Anomaly Detection",
+        "Vision-Language Models",
+        "Online Learning"
+      ],
+      "tags": [
+        "Online Zero-Shot",
+        "Rarity Estimation",
+        "Sequential Coreset Sampling",
+        "Loose Similarity",
+        "CLIP"
+      ],
+      "tldr": "针对离线零样本逐图孤立推理忽视异常稀疏性、批处理零样本（MuSc）耗时显存爆炸的痛点 → 提出在线零样本双分支框架（CLIP 文本先验 TPB + 顺序核心集双记忆库 IPRB 与宽松相似度 LS 稀有度建模） → 单张 RTX 3090 仅 4352 MB / 59.4 ms/图，MVTec-AD 在线零样本达 98.2%/97.7%、VisA 达 94.4%/98.8%（I/P-AUROC），显著超越 batch 版 MuSc。",
+      "moduleIds": [
+        "M006",
+        "M007",
+        "M013",
+        "M031",
+        "M032",
+        "M035",
+        "M036"
+      ],
+      "bodyMarkdown": "# P013 · RareCLIP（稀有度感知的在线零样本工业异常检测）\n\n> **一句话定位（TL;DR）**：针对离线零样本逐图孤立推理忽视异常稀疏性、批处理零样本（MuSc）耗时显存爆炸的痛点 → 提出在线零样本双分支框架（CLIP 文本先验 TPB + 顺序核心集双记忆库 IPRB 与宽松相似度 LS 稀有度建模） → 单张 RTX 3090 仅 4352 MB / 59.4 ms/图，MVTec-AD 在线零样本达 98.2%/97.7%、VisA 达 94.4%/98.8%（I/P-AUROC），显著超越 batch 版 MuSc。\n> **信息覆盖度**：`Full PDF`（已核对 ICCV 2025 正文 10 页及 Eqs. 1–22、Tables 1–6、Figs. 1–4；开源代码：https://github.com/hjf02/RareCLIP ；注：环境版本与适配权重说明单独归入“用户/仓库工程备注”）。\n\n---\n\n## 1. 核心痛点与研究背景\n\n- **现有范式的本质瓶颈**：\n  - 传统离线/香草零样本异常检测（WinCLIP、AnomalyCLIP、AdaCLIP 等）孤立处理每张测试图，忽略了工业场景中**异常相对于正常模式的高度稀疏性（rarity）**与产线图像流的时间连续性。\n  - 批处理零样本（如 MuSc、ACR）虽利用了跨图对比，但需要同时持有整批测试图做两两比较，随图像数增长显存与延迟迅速失控（Table 4 中 `MuSc*` 在 $N_{I,\\max}=1000$ 时达 19,857 MB / 4,054.7 ms/图）。\n- **本文切入假设 / 核心洞察（Key Insight）**：\n  - **patch-image similarity（块-图相似度）**：一个正常 Patch 不必只与某一张历史图的某个 Patch 接近，而应与**足够比例（超过 Top-$X\\%$）的独立历史图像**存在高相似度；异常 Patch 则既稀有又多变。\n  - 通过维护固定容量的去冗余特征库 $\\mathcal{M}_{\\mathcal{F}}$ 与相似度历史库 $\\mathcal{M}_{\\mathcal{S}}$，无需留存全部历史原图特征即可在 $O(1)$ 级稳定显存与延迟下完成在线稀有度估计。\n\n---\n\n## 2. 方法拆解与可复用“乐高模块”清单\n\n整体架构（OpenCLIP ViT-L-14-336，输入 $518\\times 518$）：\n1. **Text Prompt Branch（TPB，Sec. 3.1，Eqs. 1–4）**：提取 ViT `[12, 16, 20, 24]` 层特征，经轻量可学习线性投影对齐固定正负文本提示得到 $\\mathcal{A}_{\\text{text}}$ 与 $c_{\\text{text}}$；为缓解部件缺失时背景被误判为正常，在线维护累计均值 $\\bar{\\mathcal{A}}_{\\text{text}}$ 并做 $\\hat{\\mathcal{A}}_{\\text{text}} = \\max(\\mathcal{A}_{\\text{text}}, \\bar{\\mathcal{A}}_{\\text{text}})$（Eq. 3）；训练损失为 Focal + Dice + MSE 对齐（Eq. 4）。\n2. **Patch-level Rarity Branch（Sec. 3.2，Eqs. 5–18）**：提取 ViT `[6, 12, 18, 24]` 层并做 $1\\times 1$ 与 $3\\times 3$ 邻域平均池化。包含直接版 DPRB（`RareCLIP-d`，保存最近 $N_{I,\\max}=200$ 张图经 SCS 采样后的特征）与核心间接版 IPRB（`RareCLIP`，维护双记忆库 $\\mathcal{M}_{\\mathcal{F}}\\in\\mathbb{R}^{N_F\\times C}$、`N_F=4107` 与 $\\mathcal{M}_{\\mathcal{S}}\\in\\mathbb{R}^{N_F\\times N_I}$，$K=3$ 近邻聚合，配合 LS 补偿）。\n3. **Image-level Rarity Branch & Re-scoring（Sec. 3.3，Eqs. 19–22）**：基于 $\\bar{\\mathcal{A}}_{\\text{text}}$ 高分前一半 Patch 的均值作为 $F^{laif}$ 计算图级稀有度 $c_{\\text{rare}}$ 修正像素图，最终按与最相似 $B$ 张历史图的 softmax 加权做图像级重打分。\n\n| Module ID | 模块名称 | 输入 -> 输出接口 | 核心机制简述 | 即插即用度 | 依赖假设与额外开销 |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| M031 | Cross-Image Top-X% Support Rarity Scorer（跨图独立支持度 Top-X% 稀有度评分） | `查询 Patch 特征 f_test + 逐图分桶的参考特征集 {F_i}` -> `稀有度异常分 Rarity(s_m) ∈ [0,1]` | 对每张独立参考图取最大余弦相似度得向量 $s_m\\in\\mathbb{R}^{N_I}$，取 Top-$X\\%$（默认 30%）均值并取反 $1-\\mathrm{mean}(\\bar{s}_m)$（Eqs. 5–7），区分“多图共支持的正常模式”与“偶发撞库”。 | 高（纯矩阵运算，**可直接接入现有 DINOv2 缓存**） | 隐含正常分布在该模式上占比超过 $X\\%$；多晶硅极端罕见正常晶粒批次若用全局 $X\\%$ 易误伤，宜先按风格分桶或降低 $X\\%$。 |\n| M032 | Sequential Coreset Sampling Dual-Bank + Loose Similarity（SCS 顺序核心集双库与宽松相似度 LS） | `流式 Patch 特征 F_test + 双记忆库 (M_F, M_S)` -> `更新后定长双库 + 校准相似度` | 按前序最大余弦 $s_i=\\max_{j<i}\\langle F_i,F_j\\rangle$ 剔除冗余后入特征（Eqs. 8–11），最大限度保持早期槽位稳定；再以 Top-$Y\\%$（默认 1%）分位值缩放截断 $\\mathrm{LS}(s)=\\min(s/s_{[p_Y]},1)$（Eqs. 17–18）补偿余弦连乘衰减误差。 | 高（适合长序列/大参考库降显存） | RTX 3090 实测 $N_{I,\\max}=1000$ 仅 4520 MB / 61.2 ms；若 $Y\\%$ 过大（>2%）会把弱异常拉成正常导致 I-AUC 下滑。 |\n\n> **用户/仓库工程备注（非 PDF 正文）**：作者开源仓库 `https://github.com/hjf02/RareCLIP` 提供跨数据集适配权重；用户摘录环境为 Python 3.10、Torch 1.13.1 + CUDA 11.6，改路径运行 `test.sh` 即可推理，2080 Ti/T4 预计可跑但速度未实测。注意：**原文主表是在线零样本协议，不可与固定正常参考库的指标直接画等号**。\n\n---\n\n## 3. 核心实验结果与关键消融发现\n\n- **主要实验设定**：MVTec-AD（15 类，10 物体 + 5 纹理）与 VisA（12 类）；在线模式以官方测试集初始序列加 5 个随机打乱种子（0–4）均值报告，单张 RTX 3090 测试。\n- **核心结论（Table 1 & Table 2）**：\n  - **Table 1 在线零样本**：\n    - MVTec-AD：`RareCLIP` I-AUC **98.2±0.2%** / I-F1-max **97.6±0.1%** / I-AP **99.3±0.1%** / P-AUC **97.7±0.2%** / P-F1-max **64.1±0.7%** / P-AP **66.1±1.0%** / PRO **93.5±0.1%**（`RareCLIP-d` 为 97.9/97.8，离线 `RareCLIP` 仅 91.5/91.5，batch 版 `MuSc` 为 97.7/97.1）。\n    - VisA：`RareCLIP` I-AUC **94.4±0.3%** / I-F1-max **90.8±0.4%** / I-AP **95.3±0.2%** / P-AUC **98.8±0.0%** / P-F1-max **50.9±0.3%** / P-AP **47.5±0.3%** / PRO **93.5±0.1%**（`RareCLIP-d` 为 93.5/98.9，离线 `RareCLIP` 仅 86.1/95.7，batch 版 `MuSc` 为 92.6/98.7）。\n  - **Table 2 少样本对比（4-shot）**：MVTec-AD 离线 `97.7 / 98.1`、在线 `98.7 / 98.2`；VisA 离线 `94.6 / 98.8`、在线 `95.5 / 98.8`（I/P-AUC），逼近 full-shot 方法（PatchCore 99.1/98.1, 94.8/98.5）。\n- **关键消融发现（Tables 3–6 & Fig. 4）**：\n  - **采样策略（Table 3）**：SCS 全面碾压 RS（MVTec `88.13/93.21`）、KCS（`88.05/93.10`, 4280.8 ms）、GCS（`97.18/93.17`, 2197.6 ms），SCS 达 **98.19/97.70**（MVTec）与 **94.40/98.80**（VisA），仅 **4352 MB / 59.4 ms**。\n  - **历史窗口 $N_{I,\\max}$ 扩展性（Table 4）**：从 50→200→1000 张时，`RareCLIP` 仅 `4298→4352→4520 MB`、`59.0→59.4→61.2 ms`；同条件下 `RareCLIP-d` 飙升至 `19586 MB / 310.8 ms`，`MuSc*` 飙升至 `19857 MB / 4054.7 ms`。\n  - **Loose Similarity $Y\\%$（Table 5）**：不加 LS 时为 MVTec `97.00/96.75`、VisA `93.24/98.32`；$Y=1\\%$ 提升至 **`98.19/97.70`**（+1.19/+0.95）与 **`94.40/98.80`**（+1.16/+0.48）；当 $Y$ 增至 5% 时 I-AUC 回落（MVTec `98.00`、VisA `93.92`）。\n  - **稀有度阈值 $X\\%$（Table 6）**：$X=5\\%$（`97.24/96.68`）易受单次偶发匹配干扰；$X=30\\%$ 最优（`98.19/97.70`、`94.40/98.80`）；$X=60\\%$（`97.26/97.76`、`93.62/98.71`）过度严苛反而降低图像级区分度。\n  - **历史累积曲线（Fig. 4，注：正文 p.7 笔误引用为 Fig. 3）**：随着历史图 $N$ 增加性能单调上升，约 $N=24$ 张后趋于平稳。\n\n---\n\n## 4. 局限性与未解痛点（未来组合挂钩点）\n\n1. **全局固定 $X\\%$ 对多模态正常分布（如罕见晶粒方向/批次）存在误伤**：如果某种正常晶粒纹理仅在 10% 的硅片批次中出现，全局 $X=30\\%$ 会将其当成“稀有异常”。（*潜在补强方向：先经 **P006 `M013`** G2L 或 **P014 `M035`** 语义对齐检索筛选同风格正常子库，再在子库内计算 `M031` 支持度。*）\n2. **依赖 CLIP 文本先验且在线流受顺序影响**：TPB 对缺少自然语义词表的灰度 EL 缺陷（微裂纹/断栅/虚焊）区分力受限，同时在线模式混入高比例重复缺陷会导致“异常高频化”而失效。（*潜在补强方向：在有正常库场景直接剥离 TPB，仅迁移 `M031`/`M032` 到冻结 DINOv2 特征缓存，并与 **P015 `M036`** 单图正常原型互补。*）\n\n---\n\n## 5. 跨论文联想线索\n\n- **与今日其他论文的连接点**：\n  - 与 **P015（INP-Former）**：极具张力的双向互补——`P013` 提供**跨图片**统计支持度（可兜底 `P015` 面对大面积/重复裂纹把异常吸入 INP 的死穴），`P015` 提供**单图内部**对齐参照（可补救 `P013` 面对罕见晶粒批次时外部支持不足的误报）。\n  - 与 **P014（ADPretrain）**：`P014` 升级特征空间的类间/异常分离度，`P013 M031` 升级下游检索打分规则（从单近邻 max-NN 升维为跨多图独立支持度），两者处于管线上下游。\n- **与历史知识库的联想点**：\n  - **P006（EASE `M013` G2L）**：为 `M031` 提供风格一致的正常子库（对应用户已收藏的 `GrainEnv-AD` 主线），避免跨批次稀缺晶粒被误杀。\n  - **P002（LogSAD `M006`）**：对“最近邻距离 + 跨图稀有度 + 图内原型偏差”做正常验证集 Z-Score 校准对齐。\n  - **P003（ZeroCo `M007`）**：在多图支持计数前可叠加 Pre-Softmax 双向互惠核验，减少“伪近邻凑数”。\n- **值得关注的相关工作 / 代码仓库**：官方代码 `https://github.com/hjf02/RareCLIP`；关联前作 MuSc（ICLR 2024）、PatchCore（CVPR 2022）、O-InReach（ECCV 2024）。\n"
+    },
+    {
+      "id": "P014",
+      "file": "knowledge-base/papers/P014_2026-12-29_adpretrain.md",
+      "dateAdded": "2026-12-29",
+      "title": "ADPretrain: Advancing Industrial Anomaly Detection via Anomaly Representation Pretraining",
+      "shortTitle": "ADPretrain（面向工业异常检测的专用异常表征预训练）",
+      "authors": "Xincheng Yao et al.",
+      "venueYear": "NeurIPS 2025",
+      "sourceUrl": "https://proceedings.neurips.cc/paper_files/paper/2025/hash/b251e7ae1513f065a462612d54c9824b-Abstract-Conference.html",
+      "pdfPath": "pdfs/2026.12.29/Yao_ADPretrain_Advancing_Industrial_Anomaly_Detection_via_Anomaly_Representation_Pretraining_NeurIPS_2025_paper.pdf",
+      "pdfExists": true,
+      "pdfUrl": "/pdfs/2026.12.29/Yao_ADPretrain_Advancing_Industrial_Anomaly_Detection_via_Anomaly_Representation_Pretraining_NeurIPS_2025_paper.pdf",
+      "sourceFidelity": "Full PDF",
+      "domains": [
+        "Anomaly Detection",
+        "Representation Learning",
+        "Contrastive Pretraining"
+      ],
+      "tags": [
+        "Residual Features",
+        "Angle-Norm Contrastive",
+        "LKV-Attention",
+        "FeatureNorm",
+        "DINOv2"
+      ],
+      "tldr": "针对 ImageNet 预训练表征缺少“正常/异常”概念且与工业图像存在域偏移的瓶颈 → 在大规模工业数据集 RealIAD 上冻结主干提取类无关**残差特征**，并用中心平移角度对比 + 单边伪胡伯范数对比损失预训练单层 **LKV-Attn 特征投影器** → 直接替换原特征即令 DINOv2-B + PatchCore 在 VisA 跃升 +10.1% I-AUROC / +11.4% PRO，无参 `FeatureNorm` 在 MVTec-AD 达 98.2%/92.8%。",
+      "moduleIds": [
+        "M006",
+        "M013",
+        "M016",
+        "M018",
+        "M024",
+        "M031",
+        "M033",
+        "M034",
+        "M035"
+      ],
+      "bodyMarkdown": "# P014 · ADPretrain（面向工业异常检测的专用异常表征预训练）\n\n> **一句话定位（TL;DR）**：针对 ImageNet 预训练表征缺少“正常/异常”概念且与工业图像存在域偏移的瓶颈 → 在大规模工业数据集 RealIAD 上冻结主干提取类无关**残差特征**，并用中心平移角度对比 + 单边伪胡伯范数对比损失预训练单层 **LKV-Attn 特征投影器** → 直接替换原特征即令 DINOv2-B + PatchCore 在 VisA 跃升 +10.1% I-AUROC / +11.4% PRO，无参 `FeatureNorm` 在 MVTec-AD 达 98.2%/92.8%。\n> **信息覆盖度**：`Full PDF`（已核对 NeurIPS 2025 正文+清单+附录 29 页及 Eqs. 1–9、Tables 1–13、Figs. 1–5；开源代码：https://github.com/xcyao00/ADPretrain ；注：公开投影器文件大小与本地环境说明单独归入“用户/仓库工程备注”）。\n\n---\n\n## 1. 核心痛点与研究背景\n\n- **现有范式的本质瓶颈**：\n  - 主流嵌入类异常检测方法普遍依赖 ImageNet 预训练特征，但自然图像预训练目标（分类/实例对比/MIM）中不存在“正常 vs 异常”判别先验，且自然域与工业域间存在显著分布偏移。\n  - 若直接在下游小数据集上端到端微调主干，极易引发灾难性表征崩塌（catastrophic collapse），且微调权重无法跨数据集泛化。\n- **本文切入假设 / 核心洞察（Key Insight）**：\n  - 在大规模真实工业异常数据集 **RealIAD**（151,050 图：99,721 正常 + 51,329 异常）上，**冻结主干**只训练轻量投影器，并输入跨类别更不变的**残差特征** $r_{h,w}^l = x_{h,w}^l - x_n^*$（Sec. 3.1，源自 ResAD），能有效桥接预训练与未见下游类别。\n  - 两个向量的差异完全由**夹角（Angle）**与**范数（Norm）**决定，因此同时最大化正负夹角与范数间隔（配合正常中心平移与单边饱和停止推离）即可塑造线性可分的通用异常表征。\n\n---\n\n## 2. 方法拆解与可复用“乐高模块”清单\n\n整体管线（DINOv2-B 取中间层 `[3, 6, 9, 12]`，输入 $224\\times 224$）：\n1. **残差特征构建（Sec. 3.1）**：每个位置特征 $x_{h,w}^l$ 从 $K$ 张正常参考图特征库 $\\mathcal{R}_l$（训练随机取 $K\\in\\{1,4,8\\}$、测试取 $K=8$）检索最近邻并相减得到 $r_{h,w}^l = x_{h,w}^l - x_n^*$。\n2. **Feature Projector（Sec. 3.3, LKV-Attn）**：每层独立挂 1 层（$L=1$）Transformer 风格投影器，将 self-attention 替换为**可学习 Key/Value 交叉注意力**（$N_r=2048$ 个可学习参考向量作为 $K,V$，输入特征作 $Q$），残差连接改为**减法操作**以消除正常模式。\n3. **双目标对比损失（Sec. 3.2, Eqs. 2–7）**：\n   - $\\mathcal{L}_{\\text{angle}}$（Eq. 2）：先减去正常特征均值中心 $c$ 得 $\\bar{x}_i = x_i - c$，再在仅异类负样本上做 InfoNCE（$\\tau=0.15$，仅原始视角作 anchor，防止增广图与异常误对比）。\n   - $\\mathcal{L}_{\\text{norm}}$（Eqs. 3–6）：用伪胡伯距离 $n_i = \\sqrt{\\|x_i\\|_2^2 + 1}-1$，将正常收进半径 $r=0.4$ 超球，将异常推出 $r'=r+\\Delta r=1.15$（当 $n_j>r'$ 时梯度归零防过拟合）；总损失 $\\mathcal{L}_{\\text{angle}}$ 权重 $\\lambda=1$（Eq. 7）。\n4. **语义对齐参考匹配（Appendix C, Eqs. 8–9）**：仅用于下游推理，用轻量 ResNet-18 第一层特征划分 $S\\times S$ 网格建 $N_c$ 聚类中心码本，按块间最大 KL 散度均值检索 Top-$K$ 空间对齐参考图（$S=5, N_c=5, K=8$，约 0.1 GFLOPs）。\n\n| Module ID | 模块名称 | 输入 -> 输出接口 | 核心机制简述 | 即插即用度 | 依赖假设与额外开销 |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| M033 | Residual-Feature Learnable KV-Subtraction Projector（残差特征可学习 KV 减法注意力投影器） | `多层残差特征 r^l (N×C)` -> `高判别异常表征 z^l (N×C)` | 以 $N_r=2048$ 个可学习参考向量作为 Key/Value，输入作 Query 做单层交叉注意力后执行**减法残差**以自适应剥离正常残差分布。 | 高（直接挂接对应骨干中间层，无须改下游检测器） | Table 7：`224²` 下 DINOv2-B 版 **21.3M 参数 / 137.7G FLOPs**；公开权重绑死 DINOv2-B，不可直接用于 S/14 缓存。 |\n| M034 | Center-Shifted Angle + One-Sided Pseudo-Huber Norm Contrastive Pretraining（中心平移角度与单边范数对比目标） | `带正常/异常掩膜的多层特征` -> `角度+范数联合对比损失 / 无参 FeatureNorm 分数` | 减去正常中心 $c$ 算余弦对比并配合伪胡伯超球单边收缩/推出（$r=0.4, \\Delta r=0.75$），使下游直接取 $\\|x_i\\|_2$（`FeatureNorm`）即可零建模打分。 | 中（预训练需大量掩膜异常数据，公开权重可直接推理） | 严禁解冻主干（Table 2(a) 解冻即崩塌）；可与 **P010** 合成/开发集掩膜微调思想结合，但需严格控制真实缺陷不泄漏至测试集。 |\n| M035 | Grid-Codebook KL Semantic-Aligned Reference Matcher（网格码本 KL 语义对齐参考检索） | `待测图 I + 正常参考库 {I_i}` -> `Top-K 对齐参考图索引` | 轻量 ResNet-18 一层特征分 $5\\times 5$ 网格聚 5 类得直方图，用块内最大 KL 散度均值检索最相似正常参考图（Eqs. 8–9）。 | 高（纯预处理/检索，~0.1 GFLOPs，可跨骨干复用） | 正常样本直方图可离线缓存；在非对齐、形态变化大的工业图上可有效缓解 8-shot 随机参考失效问题。 |\n\n> **用户/仓库工程备注（非 PDF 正文）**：开源仓库 `https://github.com/xcyao00/ADPretrain`，HuggingFace 提供 DINOv2-B 角度投影器公开权重（用户摘录约 83.5 MB）。运行环境参考 Torch 1.13.1+cu117，原实验为 RTX 4090 24GB，单图 `224px`、batch=1 下推荐 3090，峰值显存/耗时待实测；需独立验证是否比原生 DINOv2-B 更易分辨 EL 缺陷。\n\n---\n\n## 3. 核心实验结果与关键消融发现\n\n- **主要实验设定**：MVTec-AD、VisA、BTAD、MVTec3D、MPDD 五大基准，固定默认下游超参直接替换特征，报告 `I-AUROC / PRO`（默认种子 42，输入 $224\\times 224$，8-shot 参考）。\n- **核心结论（Table 1, DINOv2-Base）**：\n  - **PatchCore / PatchCore†**：MVTec `95.5/82.7 → 99.0/87.4`（+3.5/+4.7）、VisA `82.8/69.9 → 92.9/81.3`（**+10.1/+11.4**）、BTAD `90.2/61.7 → 94.3/62.2`、MVTec3D `72.9/78.9 → 82.8/87.5`、MPDD `89.4/72.2 → 92.4/88.7`。\n  - **UniAD / UniAD†**：MVTec `71.1/81.5 → 97.1/91.2`（+26.0/+9.7）、VisA `90.6/84.4 → 94.4/87.3`、MVTec3D `66.6/78.3 → 85.3/91.8`。\n  - **FeatureNorm / FeatureNorm†**（直接用 L2 范数作异常分）：MVTec `48.4/28.9 → 98.2/92.8`、VisA `52.2/30.1 → 94.8/87.2`、BTAD `54.9/15.3 → 95.1/71.7`、MPDD `44.0/36.3 → 93.6/93.1`。\n  - **关键负结果边界（PaDiM†）**：**并非所有检测器与数据集都受益**——DINOv2-B + PaDiM 在 BTAD I-AUROC **`96.6 → 95.2`（-1.4）**、MVTec3D **`82.1 → 81.5`（-0.6）**（DINOv2-L 下 MVTec 亦微跌 `-0.1`，PatchCore 在 MPDD 跌 `-2.9`）。\n- **关键消融发现（Tables 2–6 & 8–13）**：\n  - **冻结主干与双损失互补（Table 2(a), ImageBind on VisA）**：Non-residual 无损 `92.6/86.3 | 91.6/81.3 | 49.2/44.5` → Residual + Angle&Norm + 冻结主干达 **`95.4/88.7 | 94.6/87.0 | 94.2/89.0`**；若解冻主干（ExpID 2.8），PatchCore 暴跌至 **`78.4/32.1`**，FeatureNorm 崩塌至 `51.9/20.7`。\n  - **投影器架构（Table 2(b)）**：LKV-Attn（`95.5/88.8 | 94.7/87.6 | 94.5/89.3`）全面超越 Linear、MLP、Self-Attn、Cross-Attn 与 Self+Cross Attn。\n  - **少样本与抗噪鲁棒性（Table 3）**：仅用 10% 正常数据时，PaDiM 在 MPDD 暴涨 `+28.3/+19.2`；混入 10% 异常噪声（SoftPatch overlap 设定）时，增益幅度甚至大于干净设定。\n  - **4-shot 对比（Table 5, ImageBind）**：无参 `FeatureNorm‡` 在 VisA 达 **`94.5 / 98.1 / 89.3`**（I-AUC/P-AUC/PRO），超越 KAG-Prompt（`93.3 / 97.7 / 87.6`）与 ResAD（`90.8 / 97.5 / -`）。\n  - **预训练规模（Table 6）**：RealIAD 预训练全面优于 MVTecAD 预训练，排除简单“数据泄漏红利”质疑（Appendix B.2）。\n\n---\n\n## 4. 局限性与未解痛点（未来组合挂钩点）\n\n1. **输入参考敏感且固定 8-shot 随机参考难覆盖高变异正常纹理**：Appendix C 指出若参考集未能覆盖当前图的正常模式，残差减法反而保留正常晶粒噪声。（*潜在补强方向：启用 `M035` 网格码本 KL 语义对齐检索，或接入 **P006 `M013`** G2L 风格子库筛选对齐参考。*）\n2. **仅适用于嵌入类方法且骨干版本绑定**：无法直接加载至现有 DINOv2-S/14 特征缓存，须切换到 DINOv2-B/14（`224px`）重提特征；此外 224² 分辨率下极细裂纹可能受粗网格限制，且 PaDiM 局部高维协方差估计在部分数据集出现负增益。（*潜在补强方向：与 **P008 `M018`** JAFAR 对照或搭配 **P013 `M031`** 跨图稀有度替代高斯协方差建模。*）\n3. **投影器未在主干编码期看到正常参考（Sec. B.5 作者自陈）**：编码本身仍无参考上下文对比。（*潜在补强方向：后续可探索多参考上下文交互或与 **P015** INP-Guided 解码互补。*）\n\n---\n\n## 5. 跨论文联想线索\n\n- **与今日其他论文的连接点**：\n  - 与 **P013（RareCLIP）**：ADPretrain 优化特征度量空间，RareCLIP 的 `M031` 优化跨图支持度打分，在统一 DINOv2-B/14 骨干下可无缝串联（`FeatureNorm` + `M031`）。\n  - 与 **P015（INP-Former）**：两者分别走“外部参考残差投影”和“单图内在原型重构”两条路径，`M035` 的轻量 KL 对齐参考思维可辅助参考选样，但因层位和分辨率（224 vs 392）不同，不建议盲目叠加双训练头。\n- **与历史知识库的联想点**：\n  - **P006（EASE `M013`）**：与 `M035` 都是“轻量先检索风格对齐参考子库”，可对比 ResNet-18 网格 KL vs DINOv2 全局 G2L 在多晶硅片上的匹配质量。\n  - **P002（LogSAD `M006`）**：用于校准对齐 `FeatureNorm` 与常规 Patch 检索距离。\n  - 主动规避已被用户拒绝的 `P007 (M016)` 与 `P010 (M024)`。\n- **值得关注的相关工作 / 代码仓库**：官方代码 `https://github.com/xcyao00/ADPretrain`；关联前作 ResAD（NeurIPS 2024）、SoftPatch（NeurIPS 2022）、RealIAD（CVPR 2024）。\n"
+    },
+    {
+      "id": "P015",
+      "file": "knowledge-base/papers/P015_2026-12-29_inp-former.md",
+      "dateAdded": "2026-12-29",
+      "title": "Exploring Intrinsic Normal Prototypes within a Single Image for Universal Anomaly Detection",
+      "shortTitle": "INP-Former（从单张图像内部提取内在正常原型的通用异常检测）",
+      "authors": "Wei Luo et al.",
+      "venueYear": "CVPR 2025",
+      "sourceUrl": "https://openaccess.thecvf.com/content/CVPR2025/papers/Luo_Exploring_Intrinsic_Normal_Prototypes_within_a_Single_Image_for_Universal_CVPR_2025_paper.pdf",
+      "pdfPath": "pdfs/2026.12.29/Luo_Exploring_Intrinsic_Normal_Prototypes_within_a_Single_Image_for_Universal_CVPR_2025_paper.pdf",
+      "pdfExists": true,
+      "pdfUrl": "/pdfs/2026.12.29/Luo_Exploring_Intrinsic_Normal_Prototypes_within_a_Single_Image_for_Universal_CVPR_2025_paper.pdf",
+      "sourceFidelity": "Full PDF",
+      "domains": [
+        "Anomaly Detection",
+        "Universal AD",
+        "Self-Supervised ViT"
+      ],
+      "tags": [
+        "Intrinsic Normal Prototypes",
+        "Feature Reconstruction",
+        "Soft Mining Loss",
+        "DINOv2-R",
+        "Few-Shot AD"
+      ],
+      "tldr": "针对外部训练集原型与待测图间存在“正常性错位（misaligned normality）”的本质痛点 → 提出从待测图**自身**动态提取 $M=6$ 个内在正常原型（INP）并引导去残差 ReLU 解码器仅重建正常特征（配合 $\\mathcal{L}_c$ 与 $\\mathcal{L}_{sm}$） → 多类设置 MVTec/VisA/Real-IAD 达 99.7/98.9/90.5% I-AUROC，4-shot VisA 超 PromptAD +7.3%，且解码注意力计算量骤降约 130×。",
+      "moduleIds": [
+        "M002",
+        "M003",
+        "M014",
+        "M029",
+        "M035",
+        "M036",
+        "M037",
+        "M038"
+      ],
+      "bodyMarkdown": "# P015 · INP-Former（从单张图像内部提取内在正常原型的通用异常检测）\n\n> **一句话定位（TL;DR）**：针对外部训练集原型与待测图间存在“正常性错位（misaligned normality）”的本质痛点 → 提出从待测图**自身**动态提取 $M=6$ 个内在正常原型（INP）并引导去残差 ReLU 解码器仅重建正常特征（配合 $\\mathcal{L}_c$ 与 $\\mathcal{L}_{sm}$） → 多类设置 MVTec/VisA/Real-IAD 达 99.7/98.9/90.5% I-AUROC，4-shot VisA 超 PromptAD +7.3%，且解码注意力计算量骤降约 130×。\n> **信息覆盖度**：`Full PDF`（已核对 CVPR 2025 正文 10 页及 Eqs. 1–4、Tables 1–5、Figs. 1–8；开源代码：https://github.com/luow23/INP-Former ；注：附录 S8 零样本数值、参数量/FLOPs 与代码评估修正归入“用户/仓库工程备注”）。\n\n---\n\n## 1. 核心痛点与研究背景\n\n- **现有范式的本质瓶颈**：\n  - 既有无监督异常检测普遍把待测图与**外部训练集**提取的正常原型/分布对比。在少样本下类内形态差异导致原型严重错位（Fig. 1a）；在多类设置下不同类的正常原型可能恰好长得像另一类的异常（Fig. 1b），造成误报或漏检。\n- **本文切入假设 / 核心洞察（Key Insight）**：\n  - 大多数工业异常仅占局部区域，即使在缺陷图中，绝大部分区域仍是正常纹理，且与异常共享**完全相同的成像条件、晶粒尺度与几何上下文**。因此，直接从单张待测图内部提取简洁的 **Intrinsic Normal Prototypes（INPs）**，比外部训练集原型天然更对齐。\n\n---\n\n## 2. 方法拆解与可复用“乐高模块”清单\n\n整体管线（默认冻结 DINOv2-R ViT-Base/14，输入 $448^2$ 中心裁剪至 $392^2$）：\n1. **INP Extractor（Sec. 3.2, Eqs. 1–2）**：将多层编码特征求和得 $\\mathbf{F}_{\\mathcal{Q}}\\in\\mathbb{R}^{N\\times C}$，用 $M=6$ 个可学习 Token $\\mathbf{T}$ 作 Query、$\\mathbf{F}_{\\mathcal{Q}}$ 作 Key/Value 执行交叉注意力与 FFN，聚合出 6 个 INPs $\\mathbf{P}$。辅以 **INP Coherence Loss** $\\mathcal{L}_c = \\frac{1}{N}\\sum_{i=1}^N \\min_m \\mathcal{S}(\\mathbf{F}_{\\mathcal{Q}}(i), p_m)$ 约束每个正常特征贴近最近原型，防止原型捕获稀疏异常。\n2. **Bottleneck（MLP）**：融合多层编码特征。\n3. **INP-Guided Decoder（Sec. 3.3, Eq. 3）**：8 层解码器，**仅用提取出的 $\\mathbf{P}$ 作为 Key/Value**（输出必然是正常原型的线性组合，根治恒等映射），注意力改用 ReLU 激活抑制弱相关噪声，并**刻意移除第一条残差连接**避免异常特征直通后续层。复杂度由 $O(N^2C)/O(N^2)$ 降至 $O(NMC)/O(NM)$。\n4. **Soft Mining Loss（Sec. 3.4, Eq. 4）**：依据各区域余弦误差与批均值的比值 $w^l(h,w)=[M^l(h,w)/u(M^l)]^\\gamma$（$\\gamma=3.0$）连续调整梯度权重；总损失 $\\mathcal{L}_{\\text{total}} = \\mathcal{L}_{sm} + \\lambda \\mathcal{L}_c$（$\\lambda=0.2$），StableAdamW（`lr=1e-3, wd=1e-4`）训练 200 epochs。\n\n| Module ID | 模块名称 | 输入 -> 输出接口 | 核心机制简述 | 即插即用度 | 依赖假设与额外开销 |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| M036 | Single-Image INP Extractor & Coherence Loss（单图内在正常原型提取器与一致性约束） | `多层 Patch 特征 F_Q (N×C)` -> `M 个内在原型 P (M×C) + 一致性距离图 d_i` | 用少量可学习 Query（$M=6$）经交叉注意力聚合当前图主流正常纹理，并由最近原型余弦均值 $\\mathcal{L}_c$ 约束不吸入离群异常（Eqs. 1–2）；免训练版可直接用低异常分区域聚类提取。 | 高（核心“图内参照”思想可直接免训练迁移至现有特征缓存） | 隐含“异常为局部少数、主背景正常”假设；遇大面积缺陷或与背景同分布的逻辑错位易将异常吸入原型。 |\n| M037 | Residual-Free ReLU INP-Guided Decoder（去残差 ReLU 原型引导线性复杂度解码器） | `上层特征 f_D^{l-1} (N×C) + 原型 P (M×C)` -> `重建特征 f_D^l (N×C)` | 将 $K,V$ 锁死在 $M=6$ 个正常原型上并去掉首条残差直连 + 启用 ReLU 注意力（Eq. 3），根除恒等映射并压缩注意力代价。 | 高（可直接替代 **P001 `M002`** 失焦线性解码器） | Table 1：`Al=Q K^T` MACs 降 **130.7×**（943.5M→7.22M），K/V/A 显存降 **~128×**（2.30/2.30/2.34→0.018 MB）。 |\n| M038 | Relative-Error Soft Mining Loss（相对重建误差连续软挖掘损失） | `编码/解码特征 (f_Q^l, f_D^l)` -> `温度幂次重加权余弦损失 L_sm` | 以 $w^l=[M^l/u(M^l)]^\\gamma$（$\\gamma=3.0$）连续放大批内难重建正常区域的梯度（Eq. 4），收窄正常与异常误差分布重叠（Fig. 5）。 | 高（纯损失函数替换，可升级 **P001 `M003`** 硬阈值 0.1× 缩放） | 需搭配抑制恒等映射的瓶颈/解码器，否则易加速记忆异常噪声。 |\n\n> **用户/仓库工程备注（非 PDF 正文）**：开源仓库 `https://github.com/luow23/INP-Former` 提供多类、1/2/4-shot 权重及零样本脚本（可直接用 VisA 权重测 MVTec 免重训）。用户摘录 Base 共 139.8M 参数（FP32 权重约 0.56GB，非峰值显存）、98 GFLOPs，原实验 4090 24GB，环境 Python 3.8 / Torch 2.0+cu118；**作者后续修正了 GT mask 评估 bug，当前代码 AP/F1 可能略低于原表**。此外用户指出**附录 S8 零样本 MVTec 仅 80.8% / 88.0%（I/P-AUROC），严禁与多类设置 99.7% / 98.5% 混淆**。\n\n---\n\n## 3. 核心实验结果与关键消融发现\n\n- **主要实验设定**：MVTec-AD、VisA、Real-IAD，指标 Image-level（I-AUROC/I-AP/I-F1）与 Pixel-level（P-AUROC/P-AP/P-F1/AUPRO）。\n- **核心结论（Tables 2–4）**：\n  - **Table 2 多类统一检测**（全面优于 **P001** Dinomaly）：\n    - MVTec-AD：`99.7 / 99.9 / 99.2`（Image），`98.5 / 71.0 / 69.7 / 94.9`（Pixel）。\n    - VisA：`98.9 / 99.0 / 96.6`（Image），`98.9 / 51.2 / 54.7 / 94.4`（Pixel；注：正文 p.5 文字记 P-AUROC 为 98.8，Table 2 印刷为 98.9）。\n    - Real-IAD：`90.5 / 88.1 / 81.5`（Image），`99.0 / 47.5 / 50.3 / 95.0`（Pixel，较第二名 I-level 提升 +1.2/+1.3/+1.3，P-AP +4.7）。\n  - **Table 3 少样本（4-shot）**：MVTec `97.6/98.6/97.0` | `97.0/65.9/65.6/92.9`；VisA **`96.4/96.0/93.0`** | `97.7/49.3/54.3/93.1`（I-AUROC 超 PromptAD +7.3）；Real-IAD `76.7/72.3/71.7` | `97.3/32.2/36.7/89.0`。\n  - **Table 4 单类检测**：MVTec `99.7/70.2/95.4`、VisA `98.5/49.2/93.8`、Real-IAD `92.1/48.1/95.6`（I-AUROC / P-AP / AUPRO）。\n  - **Sec. 4.4.2 跨数据集零样本探索**：Real-IAD 训练后直接测未见类，MVTec / VisA P-AUROC 分别达 **88.0% / 88.7%**（仅用距离图即可超 WinCLIP）。\n- **关键消融发现（Table 5 & Table 1 & Fig. 6）**：\n  - **总体消融（Table 5, MVTec / VisA）**：\n    - 基线（类 RD4AD）：MVTec P `97.19/61.73/62.94/92.73`，VisA P `97.50/47.24/51.90/82.85`；\n    - 仅加 **INP 模块**（Extractor+Decoder，**最大跃升**）：MVTec P `98.32/69.82/69.38/94.69`（P-AP **+8.09**），VisA P `98.41/50.34/54.23/93.63`（AUPRO **+10.78**）；\n    - 再加 $\\mathcal{L}_c$：MVTec `98.39/70.01/69.53/95.10`，VisA `98.46/51.09/54.46/93.71`；\n    - 再加 $\\mathcal{L}_{sm}$：MVTec **`98.48/71.02/69.65/94.87`**（I-AUROC 99.67），VisA **`98.90/51.22/54.74/94.36`**（I-AUROC 98.90）。\n  - **原型数 $M$（Fig. 6）**：$M>4$ 后趋于稳定，$M$ 过大（如 12–200）时异常 token 混入原型反而导致性能轻微下降，因此取 $M=6$。\n\n---\n\n## 4. 局限性与未解痛点（未来组合挂钩点）\n\n1. **大面积缺陷/重复缺陷或与背景分布相似的逻辑异常易漏检（Sec. 5 原文自陈）**：例如 MVTec Transistor 错位异常与背景高度相似，导致 INP Extractor 错误将其吸纳为正常原型。**原文作者明确指出未来工作应“将单图 INP 与外部预存原型结合”**——直接为今日 **Idea 1** 提供理论背书。\n2. **完整训练成本高且需区分多类 vs 零样本协议**：在 EL 上从头训 200 epochs 不划算；单图直接跨数据集零样本推理精度远低于多类满训，应先用公开权重做轻量探针再决策。\n\n---\n\n## 5. 跨论文联想线索\n\n- **与今日其他论文的连接点**：\n  - 与 **P013（RareCLIP）**：天作之合的“单图内生原型（INP）× 跨图外部支持度（Rarity）”双参照——恰是 `P015` Sec. 5 作者钦定的未来方向！\n  - 与 **P014（ADPretrain）**：`M035` 的语义对齐外部参考可帮助核验 INP 是否混入了异常。\n- **与历史知识库的联想点**：\n  - 直接演进自 **P001（Dinomaly）**：`M037`（去残差 ReLU 原型解码器）可低成本替代 `M002`（失焦线性注意力），`M038`（连续软挖掘）可升级 `M003`（硬阈值 0.1× 缩放）。\n  - 可结合 **P012（CoMet `M029`）**：对 ELPV `0.333/0.666` 不确定标注加带下界的 IQR 软降权。\n  - 与 **P006（EASE `M014` SR）**：同样是利用单图内部结构做对比校准，但 `M036` 以低分锚定/多原型表达异质正常晶粒，优于 `M014` 在纯正常单峰图上的硬前背景二分假设。\n- **值得关注的相关工作 / 代码仓库**：官方代码 `https://github.com/luow23/INP-Former`；关联前作 Dinomaly（CVPR 2025）、Zero-shot Texture AD（WACV 2023）。\n"
     }
   ],
   "modules": [
@@ -736,9 +850,258 @@ window.__DAILY_IDEA_DATA__ = {
       "problem": "以 det(Σ) 衡量训练-验证波动并增强 L2 正则，避免对软权重自证实过拟合",
       "plugAndPlay": "中",
       "assumptions": "完整版需划分互斥任务并双层更新（Table 5 移除掉点 2.4）；轻量版可仅保留定期验证集正则"
+    },
+    {
+      "id": "M031",
+      "name": "Cross-Image Top-X% Support Rarity Scorer（跨图独立支持度 Top-X% 稀有度评分）",
+      "sourcePaper": "P013",
+      "category": "五、其他跨领域机制",
+      "io": "查询 Patch 特征 + 逐图分桶参考库 {F_i} -> 稀有度异常分 ∈ (0,1)",
+      "problem": "对每张独立参考图取最大余弦相似度得向量 s_m，取 Top-X%（30%）均值并取反衡量跨图共支持度",
+      "plugAndPlay": "高",
+      "assumptions": "纯矩阵运算可直接接入 DINOv2 缓存；罕见正常批次若用全局 X% 易误伤，宜先按风格分桶"
+    },
+    {
+      "id": "M032",
+      "name": "Sequential Coreset Sampling Dual-Bank + Loose Similarity（SCS 顺序核心集双库与宽松相似度 LS）",
+      "sourcePaper": "P013",
+      "category": "二、注意力与高效推理",
+      "io": "流式 Patch 特征 F_test + 双记忆库 (M_F, M_S) -> 定长双库与校准相似度",
+      "problem": "按前序最大余弦去冗余维持槽位稳定，再按 Top-Y%（1%）分位归一化截断补偿余弦连乘衰减",
+      "plugAndPlay": "高",
+      "assumptions": "RTX 3090 下 N_I,max=1000 仅 4520 MB/61.2 ms；Y% 过大（>2%）易拉低异常对比度"
+    },
+    {
+      "id": "M033",
+      "name": "Residual-Feature Learnable KV-Subtraction Projector（残差特征可学习 KV 减法注意力投影器）",
+      "sourcePaper": "P014",
+      "category": "一、模型架构与表征",
+      "io": "多层残差特征 r^l -> 高判别异常表征 z^l",
+      "problem": "以 Nr=2048 可学习参考向量作 K/V、输入作 Q 做单层交叉注意力后减法残差剥离正常分布",
+      "plugAndPlay": "高",
+      "assumptions": "DINOv2-B 版 21.3M 参数/137.7G FLOPs（224²）；公开权重绑死 DINOv2-B 不可直接用于 S/14 缓存"
+    },
+    {
+      "id": "M034",
+      "name": "Center-Shifted Angle + One-Sided Pseudo-Huber Norm Contrastive Pretraining（中心平移角度与单边范数对比目标）",
+      "sourcePaper": "P014",
+      "category": "三、训练策略与目标函数",
+      "io": "带正常/异常掩膜的多层特征 -> 对比损失与无参 FeatureNorm 分数",
+      "problem": "减正常中心算角度对比并配合超球单边收缩/推出（r=0.4, Δr=0.75），支持直接取 L2 范数打分",
+      "plugAndPlay": "中",
+      "assumptions": "预训练须冻结主干（解冻即崩塌）且需大规模掩膜异常数据；公开权重可直接推理"
+    },
+    {
+      "id": "M035",
+      "name": "Grid-Codebook KL Semantic-Aligned Reference Matcher（网格码本 KL 语义对齐参考检索）",
+      "sourcePaper": "P014",
+      "category": "五、其他跨领域机制",
+      "io": "待测图 I + 正常参考库 {I_i} -> Top-K 对齐参考图索引",
+      "problem": "ResNet-18 一层特征分 5×5 网格聚 5 类建直方图，用块内最大 KL 散度均值检索对齐参考",
+      "plugAndPlay": "高",
+      "assumptions": "仅约 0.1 GFLOPs，正常直方图可离线缓存；在形态变异大的工业图上缓解 8-shot 随机参考敏感"
+    },
+    {
+      "id": "M036",
+      "name": "Single-Image INP Extractor & Coherence Loss（单图内在正常原型提取器与一致性约束）",
+      "sourcePaper": "P015",
+      "category": "一、模型架构与表征",
+      "io": "多层 Patch 特征 F_Q -> M=6 个内在原型 P 与距离图 d_i",
+      "problem": "少量可学习 Query 从待测图自身聚合主流正常纹理，并由最近原型余弦均值防吸入异常",
+      "plugAndPlay": "高",
+      "assumptions": "隐含局部异常假设；遇大面积/重复缺陷或同分布逻辑异常易将异常吸入原型，须外部锚定"
+    },
+    {
+      "id": "M037",
+      "name": "Residual-Free ReLU INP-Guided Decoder（去残差 ReLU 原型引导线性复杂度解码器）",
+      "sourcePaper": "P015",
+      "category": "二、注意力与高效推理",
+      "io": "上层特征 f_D^(l-1) + 原型 P -> 重建特征 f_D^l",
+      "problem": "将 K/V 锁死在 M=6 个正常原型上并移除首条残差连接、启用 ReLU 注意力，根除恒等映射",
+      "plugAndPlay": "高",
+      "assumptions": "较标准自注意力 MACs 降 130.7×、K/V/A 显存降 ~128×；可直接替换 P001 M002 解码器"
+    },
+    {
+      "id": "M038",
+      "name": "Relative-Error Soft Mining Loss（相对重建误差连续软挖掘损失）",
+      "sourcePaper": "P015",
+      "category": "三、训练策略与目标函数",
+      "io": "编码/解码特征 (f_Q^l, f_D^l) -> 温度幂次重加权余弦损失 L_sm",
+      "problem": "按 w^l=(M^l/u(M^l))^γ（γ=3.0）连续放大难重建正常区域梯度，收窄正常与异常分布重叠",
+      "plugAndPlay": "高",
+      "assumptions": "纯损失函数替换，升级 P001 M003 硬阈值 0.1× 缩放；须搭配防恒等映射瓶颈/解码器"
     }
   ],
   "reports": [
+    {
+      "id": "2026-12-29",
+      "file": "daily-ideas/2026-12-29.md",
+      "date": "2026-12-29",
+      "dayIndex": 5,
+      "title": "每日计算机论文 Idea 报告 · 2026-12-29（Day 5）",
+      "summary": "异常检测专题第 1/3 天聚焦“**如何减少正常纹理误报**”，三篇正式 CCF-A 论文恰好覆盖**跨图统计支持度（RareCLIP）× 异常判别特征空间（ADPretrain）× 单图内在正常原型（INP-Former）**三个正交维度；其中最值得零训练当天落地的首选方案是 **Idea 1 `DualRef-RareINP`**——直接复用现有 `DINOv2-S/14 (224px)` Poly 缓存，并延续已收藏主线 `GrainEnv-AD`（`P006 M013` + `P002 M006`），严守单卡低算力预算，同时主动避开了你已放弃的 `DualSpace-AD (M016)` 与 `DualParadigm-EL (M024)` 路线。",
+      "verdict": "`局部模块可迁移 + 底层机制强互补（按骨干与算力分层落地，切忌强拼三套异构权重）`",
+      "newPapers": [
+        "P013",
+        "P014",
+        "P015"
+      ],
+      "reusedPapers": [
+        "P001",
+        "P002",
+        "P003",
+        "P006",
+        "P012"
+      ],
+      "ideasCount": 3,
+      "ideas": [
+        {
+          "key": "2026-12-29#idea-1",
+          "reportDate": "2026-12-29",
+          "index": 1,
+          "title": "DualRef-RareINP — 跨图稀有度支持与图内正常原型双参照门控 AnomalyDINO",
+          "badges": [
+            "今日首推",
+            "今日内组合",
+            "跨日联动"
+          ],
+          "lineage": "主干 `AnomalyDINO`（现有 `DINOv2-S/14`, `224px` Poly 缓存，零训练零新网络） + 融入 `P013`（`M031` 跨图独立支持度 Top-$X\\%$ 稀有度评分） + 融入 `P015`（`M036` 图内内在正常原型思想的免训练低分锚定版） + 跨日复用 `P006`（`M013` G2L 风格匹配正常子库，延续已收藏 `GrainEnv-AD`） + 跨日复用 `P002`（`M006` 正常验证集 Z-Score 校准） + 可选叠加 `P003`（`M007` Pre-Softmax 双向互惠核验）",
+          "motivation": "多晶硅（Poly）正常晶粒纹理高度随机且跨批次漂移，原始 `AnomalyDINO` 仅凭最近邻距离 `s_base` 极易把“仅在少数正常硅片出现的罕见晶粒交界”判成异常；但若无脑降低高分区域又会导致重复裂纹或大面积暗斑漏检。**`P015` Sec. 5 作者明确提出未来工作应将单图 INP 与外部原型结合**——本方案以零训练纯矩阵方式抢先闭环验证这一双参照机制。",
+          "mermaid": "flowchart LR\n    Q[\"待测图 DINOv2-S/14 缓存 (224px)\"] --> G0[\"G0: AnomalyDINO 最近邻距离 s_base\"]\n    Bank[\"正常参考库 (按图像ID分桶)\"] --> G2L[\"风格子库检索 (跨日 P006 / M013)\"]\n    G2L --> B[\"分支 B: 跨图 Top-X% 支持度稀有度 (P013 / M031)\"]\n    Q --> B\n    G0 --> Anch[\"筛选低异常分区域提取 K=6 图内正常原型 (P015 / M036 免训练版)\"]\n    Q --> Anch\n    Anch --> C[\"分支 C: 图内原型最近余弦偏差 s_inp\"]\n    B --> Cal[\"正常验证集 Z-Score 尺度校准 (跨日 P002 / M006)\"]\n    C --> Cal\n    G0 --> Gate{\"非强缺陷红线 且 双参照一致判正常?\"}\n    Cal --> Gate\n    Gate -->|\"是 (双证据共认晶粒误报)\"| Damp[\"有限度降分修正 (受最大抑制上限约束)\"]\n    Gate -->|\"否 (证据冲突或强裂纹)\"| Keep[\"保留原始 s_base\"]\n    Damp --> Out[\"输出校准后异常图与图像分数\"]\n    Keep --> Out",
+          "scores": [
+            {
+              "label": "创新性",
+              "value": "⭐⭐⭐⭐⭐（直接落地 `P015` Sec. 5 作者指明的单图+外部双参照方向，且零训练解决误报/漏检拉锯）"
+            },
+            {
+              "label": "工程可行性",
+              "value": "⭐⭐⭐⭐⭐（复用现有 `S/14` 缓存，纯 NumPy/Torch 矩阵运算当天可出消融）"
+            },
+            {
+              "label": "算力/资源需求",
+              "value": "极低（无需 GPU 重训，CPU/单卡毫秒级附加计算）"
+            },
+            {
+              "label": "主要风险与缓解方案",
+              "value": "① 重复裂纹/大面积缺陷压低召回 → 强制设高分缺陷红线 + 跨图 AND 门控并单列切片监控；② 全局 `X%` 误杀罕见正常批次 → 结合 `M013` G2L 风格子库并扫描 `X ∈ (10%, 20%, 30%)`（仅在开发集选）。"
+            }
+          ],
+          "referencedPapers": [
+            "P002",
+            "P003",
+            "P006",
+            "P013",
+            "P015"
+          ],
+          "referencedModules": [
+            "M006",
+            "M007",
+            "M013",
+            "M031",
+            "M036"
+          ],
+          "isCrossDay": true,
+          "bodyMarkdown": "- **来源血统**：主干 `AnomalyDINO`（现有 `DINOv2-S/14`, `224px` Poly 缓存，零训练零新网络） + 融入 `P013`（`M031` 跨图独立支持度 Top-$X\\%$ 稀有度评分） + 融入 `P015`（`M036` 图内内在正常原型思想的免训练低分锚定版） + 跨日复用 `P006`（`M013` G2L 风格匹配正常子库，延续已收藏 `GrainEnv-AD`） + 跨日复用 `P002`（`M006` 正常验证集 Z-Score 校准） + 可选叠加 `P003`（`M007` Pre-Softmax 双向互惠核验）\n- **目标痛点与动机**：多晶硅（Poly）正常晶粒纹理高度随机且跨批次漂移，原始 `AnomalyDINO` 仅凭最近邻距离 `s_base` 极易把“仅在少数正常硅片出现的罕见晶粒交界”判成异常；但若无脑降低高分区域又会导致重复裂纹或大面积暗斑漏检。**`P015` Sec. 5 作者明确提出未来工作应将单图 INP 与外部原型结合**——本方案以零训练纯矩阵方式抢先闭环验证这一双参照机制。\n- **融合架构图**：\n\n```mermaid\nflowchart LR\n    Q[\"待测图 DINOv2-S/14 缓存 (224px)\"] --> G0[\"G0: AnomalyDINO 最近邻距离 s_base\"]\n    Bank[\"正常参考库 (按图像ID分桶)\"] --> G2L[\"风格子库检索 (跨日 P006 / M013)\"]\n    G2L --> B[\"分支 B: 跨图 Top-X% 支持度稀有度 (P013 / M031)\"]\n    Q --> B\n    G0 --> Anch[\"筛选低异常分区域提取 K=6 图内正常原型 (P015 / M036 免训练版)\"]\n    Q --> Anch\n    Anch --> C[\"分支 C: 图内原型最近余弦偏差 s_inp\"]\n    B --> Cal[\"正常验证集 Z-Score 尺度校准 (跨日 P002 / M006)\"]\n    C --> Cal\n    G0 --> Gate{\"非强缺陷红线 且 双参照一致判正常?\"}\n    Cal --> Gate\n    Gate -->|\"是 (双证据共认晶粒误报)\"| Damp[\"有限度降分修正 (受最大抑制上限约束)\"]\n    Gate -->|\"否 (证据冲突或强裂纹)\"| Keep[\"保留原始 s_base\"]\n    Damp --> Out[\"输出校准后异常图与图像分数\"]\n    Keep --> Out\n```\n\n- **超越简单拼接（1+1>2 化学反应）**：\n  - 不是把 `s_base`、`s_rarity`、`s_inp` 简单加权求和（传统 OR/平均融合无法防止单侧失效），而是构造**非对称“强缺陷红线 + 双参照 AND 抑噪门控”**：\n    1. **跨图支持度（`M031`）兜底图内原型（`M036`）**：若图像存在大面积暗斑或重复裂纹，低分锚定原型可能被轻微污染导致 `s_inp` 偏低，但这些缺陷在外部多张独立正常硅片上缺乏 Top-$X\\%$ 支持，门控立即拒绝降分；\n    2. **图内原型（`M036`）兜底跨图支持度（`M031`）**：若当前硅片处于极端批次（全局外观偏离参考库），但某个晶粒边缘在当前图自身多个低分区域反复出现（`s_inp` 低），同时经 `M013` G2L 匹配到风格相近子库后支持度回升，门控可精准抑制晶粒误报；\n    3. **可选 `P003 M007` 互惠核验**：在计算 `M031` 逐图最大相似度前检查 Pre-Softmax 互惠性，进一步剔除单向“枢纽 Patch”凑数。\n- **最小可行实验与消融验证设计（MVP）**：\n  - **数据集与协议**：严格遵守**旧 Poly 划分仅作历史对照**，新泛化结论采用 **ELPV 组件 ID 分组协议**（开发集定参数，测试集零接触调参）；像素级细裂纹定位使用 **UCF-EL**（有像素 GT）。\n  - **对照基线与消融组**：\n    - `G0`：原始 AnomalyDINO（固定现有 `DINOv2-S/14` 缓存）；\n    - `G0+B`：叠加 `M031` 跨图独立支持度（验证核心假设：多图共支持是否优于单最近邻）；\n    - `G0+C`：叠加免训练版 `M036` 低分锚定 6 原型图内偏差；\n    - `G0+B+C`：双参照 AND 门控 + `M006` 校准（无风格子库）；\n    - `G0+B(G2L)+C`：接入 `P006 M013` 同风格子库（完整 `DualRef-RareINP`）；\n    - `Ctrl-Rand`：同等参考规模的随机参考对照，排除单纯参考量差异。\n  - **关键指标**：Image AUROC、AP、**Q95 阈值误报率**、缺陷召回率（**必须单列“重复裂纹 / 大面积暗斑”困难切片检查漏检**）、额外推理耗时（ms/图）；UCF-EL 另报 Pixel AUROC / AUPRO / IoU。\n- **四维评估**：\n\n| 创新性 | 工程可行性 | 算力/资源需求 | 主要风险与缓解方案 |\n| :--- | :--- | :--- | :--- |\n| ⭐⭐⭐⭐⭐（直接落地 `P015` Sec. 5 作者指明的单图+外部双参照方向，且零训练解决误报/漏检拉锯） | ⭐⭐⭐⭐⭐（复用现有 `S/14` 缓存，纯 NumPy/Torch 矩阵运算当天可出消融） | 极低（无需 GPU 重训，CPU/单卡毫秒级附加计算） | ① 重复裂纹/大面积缺陷压低召回 → 强制设高分缺陷红线 + 跨图 AND 门控并单列切片监控；② 全局 `X%` 误杀罕见正常批次 → 结合 `M013` G2L 风格子库并扫描 `X ∈ (10%, 20%, 30%)`（仅在开发集选）。 |"
+        },
+        {
+          "key": "2026-12-29#idea-2",
+          "reportDate": "2026-12-29",
+          "index": 2,
+          "title": "Aligned-ADPretrain — 语义对齐参考引导的残差对比特征空间与跨图稀有度检索",
+          "badges": [
+            "今日内组合",
+            "跨日联动"
+          ],
+          "lineage": "主干 `P014`（`M033` 公开 83.5 MB `DINOv2-B` 投影器 + `M034` 中心平移角度/范数表征与 `FeatureNorm`） + 融入 `P014`（`M035` 网格码本 KL 语义对齐参考检索，对照 `P006 M013`） + 融入 `P013`（`M031` 跨图独立支持度替换传统 PaDiM） + 跨日复用 `P002`（`M006` 正常验证集 Z-Score 校准）",
+          "motivation": "单纯换用更大的 backbone 容易混淆“模型容量红利”与“异常表征红利”。`P014` 虽在 DINOv2-B + PatchCore 上大幅提点，但 **Table 1 明确暴露 PaDiM 在 BTAD/MVTec3D 出现掉点**，且 **Appendix C 警告随机 8-shot 参考面对高变异纹理会保留大量残差噪声**。本方案在**不训练 RealIAD** 的前提下，验证“残差投影空间升级 + 语义对齐选参考 + 跨图稀有度检索”的联合收益。",
+          "mermaid": "flowchart LR\n    Img[\"待测 EL 图 (224px, batch=1)\"] --> Matcher[\"轻量对齐选参考 (P014 / M035 网格 KL 或 P006 / M013)\"]\n    Ref[\"EL 正常参考池 (离线缓存直方图)\"] --> Matcher\n    Matcher --> Res[\"提取 DINOv2-B 4层残差特征 r^l = x^l - x* (P014)\"]\n    Img --> Res\n    Res --> Proj[\"冻结公开 LKV-Attn 投影器 (P014 / M033, 21.3M)\"]\n    Proj --> FN[\"无参 FeatureNorm 分数 (P014 / M034)\"]\n    Proj --> Rare[\"跨图 Top-X% 稀有度检索 (P013 / M031)\"]\n    FN --> Fuse[\"验证集 Z-Score 校准融合 (跨日 P002 / M006)\"]\n    Rare --> Fuse\n    Fuse --> Out[\"输出 EL 缺陷分数与热力图\"]",
+          "scores": [
+            {
+              "label": "创新性",
+              "value": "⭐⭐⭐⭐☆（把残差表征对参考覆盖敏感的盲点与语义对齐检索/稀有度决策闭环）"
+            },
+            {
+              "label": "工程可行性",
+              "value": "⭐⭐⭐⭐☆（直接加载公开 83.5 MB 投影器，无需重训 RealIAD）"
+            },
+            {
+              "label": "算力/资源需求",
+              "value": "中（单卡 3090 / 24GB 首选，需独立 Torch 1.13.1 环境，峰值显存待实测）"
+            },
+            {
+              "label": "主要风险与缓解方案",
+              "value": "① 公开投影器仅针对角度/RealIAD 分布，对灰度 EL 可能域偏移 → 严格与原生 DINOv2-B 控变量比对，若无净收益立即止损；② 不可直接加载至现有 S/14 缓存。"
+            }
+          ],
+          "referencedPapers": [
+            "P002",
+            "P006",
+            "P013",
+            "P014"
+          ],
+          "referencedModules": [
+            "M006",
+            "M013",
+            "M031",
+            "M033",
+            "M034",
+            "M035"
+          ],
+          "isCrossDay": true,
+          "bodyMarkdown": "- **来源血统**：主干 `P014`（`M033` 公开 83.5 MB `DINOv2-B` 投影器 + `M034` 中心平移角度/范数表征与 `FeatureNorm`） + 融入 `P014`（`M035` 网格码本 KL 语义对齐参考检索，对照 `P006 M013`） + 融入 `P013`（`M031` 跨图独立支持度替换传统 PaDiM） + 跨日复用 `P002`（`M006` 正常验证集 Z-Score 校准）\n- **目标痛点与动机**：单纯换用更大的 backbone 容易混淆“模型容量红利”与“异常表征红利”。`P014` 虽在 DINOv2-B + PatchCore 上大幅提点，但 **Table 1 明确暴露 PaDiM 在 BTAD/MVTec3D 出现掉点**，且 **Appendix C 警告随机 8-shot 参考面对高变异纹理会保留大量残差噪声**。本方案在**不训练 RealIAD** 的前提下，验证“残差投影空间升级 + 语义对齐选参考 + 跨图稀有度检索”的联合收益。\n- **融合架构图**：\n\n```mermaid\nflowchart LR\n    Img[\"待测 EL 图 (224px, batch=1)\"] --> Matcher[\"轻量对齐选参考 (P014 / M035 网格 KL 或 P006 / M013)\"]\n    Ref[\"EL 正常参考池 (离线缓存直方图)\"] --> Matcher\n    Matcher --> Res[\"提取 DINOv2-B 4层残差特征 r^l = x^l - x* (P014)\"]\n    Img --> Res\n    Res --> Proj[\"冻结公开 LKV-Attn 投影器 (P014 / M033, 21.3M)\"]\n    Proj --> FN[\"无参 FeatureNorm 分数 (P014 / M034)\"]\n    Proj --> Rare[\"跨图 Top-X% 稀有度检索 (P013 / M031)\"]\n    FN --> Fuse[\"验证集 Z-Score 校准融合 (跨日 P002 / M006)\"]\n    Rare --> Fuse\n    Fuse --> Out[\"输出 EL 缺陷分数与热力图\"]\n```\n\n- **超越简单拼接（1+1>2 化学反应）**：\n  - `M035` 语义对齐选出的 Top-K 正常图直接决定 `r^l` 减法的“底噪水平”：先对齐晶粒/栅线空间分布再做残差投影，避免正常晶粒差被 `M033` 投影器错误放大成高范数离群点；\n  - 下游弃用易掉点的 PaDiM 高斯协方差，改用 `FeatureNorm`（全局判别范数）与 `M031`（多图共支持度）在 `M006` 校准后互补融合，同时评估特征空间与决策规则两层收益。\n- **最小可行实验与消融验证设计（MVP）**：\n  - **数据集与协议**：ELPV 组件 ID 分组划分（`224px`, `batch=1`, 独立 Torch 环境）；严格**固定同一 `DINOv2-B/14` 骨干**，排除“增大模型参数”混淆因素。\n  - **核心消融组**：① 原生 `DINOv2-B` + 最近邻（控变量基线）；② `DINOv2-B` + `M033`（随机 8-shot 参考）；③ `DINOv2-B` + `M033` + `M035`（语义对齐 8-shot 参考，另对照 `P006 M013`）；④ ③ + `FeatureNorm` 单独 vs + `M031` 单独 vs `M006` 校准融合。\n  - **关键指标**：Image AUROC、AP、FPR@95TPR、Q95 误报率；**务必实测并记录单卡 3090 峰值显存与单图耗时（ms/图）**（论文未报峰值显存）。\n- **四维评估**：\n\n| 创新性 | 工程可行性 | 算力/资源需求 | 主要风险与缓解方案 |\n| :--- | :--- | :--- | :--- |\n| ⭐⭐⭐⭐☆（把残差表征对参考覆盖敏感的盲点与语义对齐检索/稀有度决策闭环） | ⭐⭐⭐⭐☆（直接加载公开 83.5 MB 投影器，无需重训 RealIAD） | 中（单卡 3090 / 24GB 首选，需独立 Torch 1.13.1 环境，峰值显存待实测） | ① 公开投影器仅针对角度/RealIAD 分布，对灰度 EL 可能域偏移 → 严格与原生 DINOv2-B 控变量比对，若无净收益立即止损；② 不可直接加载至现有 S/14 缓存。 |"
+        },
+        {
+          "key": "2026-12-29#idea-3",
+          "reportDate": "2026-12-29",
+          "index": 3,
+          "title": "INP-SoftDinomaly — 公开权重探针与外部锚定抗噪原型重建路线",
+          "badges": [
+            "跨日联动",
+            "模块重构"
+          ],
+          "lineage": "主干 `P001`（Dinomaly `M001` 噪声瓶颈 + `M002` / `M003` 基线演进） + 升级为 `P015`（`M036` 6-INP 内在原型 + `M037` 去残差 ReLU 原型引导解码器 + `M038` 相对误差连续软挖掘） + 跨日复用 `P013`（`M031` 跨图支持度锚定防异常吸入原型） + 跨日复用 `P012`（`M029` 带下界 $w_{\\min}$ 的 IQR 软降权应对 ELPV `0.333/0.666` 不确定标注）",
+          "motivation": "Day 1 引入的 `P001` Dinomaly 虽简洁强悍，但仍需较大自注意力/线性注意力解码开销且存在硬阈值挖掘（0.1×）；`P015` 用仅 $M=6$ 个内在原型把解码注意力 MACs 压低 130×、全面刷新 MVTec/VisA/Real-IAD 多类 SOTA。但直接在 EL 上从头训 200 epochs 成本过高，且必须警惕 `P015` 在**大面积缺陷与不确定标注训练集**下的退化。",
+          "mermaid": "flowchart LR\n    S1[\"Stage 1 (零训练探针): 公开 VisA / 4-shot INP-Former 权重\"] --> Probe[\"EL 单图推理提取 INP 距离图 (区分附录 S8 零样本基线)\"]\n    Probe --> Judge{\"探针能否抑制部分晶粒误报?\"}\n    Judge -->|\"否\"| Stop[\"及时止损: 保留 Idea 1 主线\"]\n    Judge -->|\"是\"| S2[\"Stage 2 (轻量微调): 冻结 DINOv2-R + M036/M037 (MACs 降 130x)\"]\n    Data[\"EL 训练集 (含 0.333/0.666 不确定样本)\"] --> W[\"IQR 软降权加权重下界 (跨日 P012 / M029)\"]\n    W --> Loss[\"M038 连续软挖掘 + L_c 一致性损失\"]\n    S2 --> Loss\n    Ext[\"外部正常库 M031 支持度核验 (P013)\"] --> S2\n    Loss --> Out[\"输出低开销抗噪重建异常图\"]",
+          "scores": [
+            {
+              "label": "创新性",
+              "value": "⭐⭐⭐⭐☆（打通 P001→P015→P012→P013 完整重建抗噪演进链）"
+            },
+            {
+              "label": "工程可行性",
+              "value": "⭐⭐⭐☆☆（Stage 1 极易，Stage 2 需独立环境与微调调参）"
+            },
+            {
+              "label": "算力/资源需求",
+              "value": "中（Stage 1 推理 3090 batch=1 可行；Stage 2 轻量微调）"
+            },
+            {
+              "label": "主要风险与缓解方案",
+              "value": "① 零样本探针在 EL 域偏移严重 → 以 Stage 1 为硬止损闸门；② `M029` 过度收缩正常晶粒分布 → 强制设定权重下界 $w_{\\min}$ 并仅针对不确定/噪声样本。"
+            }
+          ],
+          "referencedPapers": [
+            "P001",
+            "P012",
+            "P013",
+            "P015"
+          ],
+          "referencedModules": [
+            "M001",
+            "M002",
+            "M003",
+            "M029",
+            "M031",
+            "M036",
+            "M037",
+            "M038"
+          ],
+          "isCrossDay": true,
+          "bodyMarkdown": "- **来源血统**：主干 `P001`（Dinomaly `M001` 噪声瓶颈 + `M002` / `M003` 基线演进） + 升级为 `P015`（`M036` 6-INP 内在原型 + `M037` 去残差 ReLU 原型引导解码器 + `M038` 相对误差连续软挖掘） + 跨日复用 `P013`（`M031` 跨图支持度锚定防异常吸入原型） + 跨日复用 `P012`（`M029` 带下界 $w_{\\min}$ 的 IQR 软降权应对 ELPV `0.333/0.666` 不确定标注）\n- **目标痛点与动机**：Day 1 引入的 `P001` Dinomaly 虽简洁强悍，但仍需较大自注意力/线性注意力解码开销且存在硬阈值挖掘（0.1×）；`P015` 用仅 $M=6$ 个内在原型把解码注意力 MACs 压低 130×、全面刷新 MVTec/VisA/Real-IAD 多类 SOTA。但直接在 EL 上从头训 200 epochs 成本过高，且必须警惕 `P015` 在**大面积缺陷与不确定标注训练集**下的退化。\n- **融合架构图**：\n\n```mermaid\nflowchart LR\n    S1[\"Stage 1 (零训练探针): 公开 VisA / 4-shot INP-Former 权重\"] --> Probe[\"EL 单图推理提取 INP 距离图 (区分附录 S8 零样本基线)\"]\n    Probe --> Judge{\"探针能否抑制部分晶粒误报?\"}\n    Judge -->|\"否\"| Stop[\"及时止损: 保留 Idea 1 主线\"]\n    Judge -->|\"是\"| S2[\"Stage 2 (轻量微调): 冻结 DINOv2-R + M036/M037 (MACs 降 130x)\"]\n    Data[\"EL 训练集 (含 0.333/0.666 不确定样本)\"] --> W[\"IQR 软降权加权重下界 (跨日 P012 / M029)\"]\n    W --> Loss[\"M038 连续软挖掘 + L_c 一致性损失\"]\n    S2 --> Loss\n    Ext[\"外部正常库 M031 支持度核验 (P013)\"] --> S2\n    Loss --> Out[\"输出低开销抗噪重建异常图\"]\n```\n\n- **超越简单拼接（1+1>2 化学反应）**：\n  - 将 `P001` 演进为 `M037 + M038` 的同时，在训练期以 `P012 M029`（设权重下界 $w_{\\min}\\in[0.2,0.5]$）专门压低 ELPV `0.333/0.666` 模糊样本的权重，防止 INP Extractor 将可疑微缺陷学进正常原型；推理期以 `P013 M031` 核验提取出的 6 个原型是否在外部正常库有支持，阻断异常污染。\n- **最小可行实验与消融验证设计（MVP）**：\n  - **两阶段纪律**：\n    - **Stage 1（必做，零训练）**：直接加载官方公开 VisA / 4-shot 权重，`batch=1` 在 ELPV 开发集与 UCF-EL 上做前向探针（显式记录附录 S8 零样本基准 80.8%/88.0%，绝不与多类 99.7% 混淆），并注意作者已修正 GT mask 评估 bug。\n    - **Stage 2（仅 Stage 1 有效时启动）**：轻量微调对比 `P001`（`M002+M003`）vs `P015`（`M037+M038`）vs `+ M029(带 w_min 下界)`；严禁直接照搬 200 epochs 重训。\n  - **关键指标**：Image AUROC / AP / Q95 误报率、Recall（含模糊标签切片与细裂纹切片）、单图显存峰值与延迟。\n- **四维评估**：\n\n| 创新性 | 工程可行性 | 算力/资源需求 | 主要风险与缓解方案 |\n| :--- | :--- | :--- | :--- |\n| ⭐⭐⭐⭐☆（打通 P001→P015→P012→P013 完整重建抗噪演进链） | ⭐⭐⭐☆☆（Stage 1 极易，Stage 2 需独立环境与微调调参） | 中（Stage 1 推理 3090 batch=1 可行；Stage 2 轻量微调） | ① 零样本探针在 EL 域偏移严重 → 以 Stage 1 为硬止损闸门；② `M029` 过度收缩正常晶粒分布 → 强制设定权重下界 $w_{\\min}$ 并仅针对不确定/噪声样本。 |"
+        }
+      ],
+      "bodyMarkdown": "# 每日计算机论文 Idea 报告 · 2026-12-29（Day 5）\n\n> **今日总览**：异常检测专题第 1/3 天聚焦“**如何减少正常纹理误报**”，三篇正式 CCF-A 论文恰好覆盖**跨图统计支持度（RareCLIP）× 异常判别特征空间（ADPretrain）× 单图内在正常原型（INP-Former）**三个正交维度；其中最值得零训练当天落地的首选方案是 **Idea 1 `DualRef-RareINP`**——直接复用现有 `DINOv2-S/14 (224px)` Poly 缓存，并延续已收藏主线 `GrainEnv-AD`（`P006 M013` + `P002 M006`），严守单卡低算力预算，同时主动避开了你已放弃的 `DualSpace-AD (M016)` 与 `DualParadigm-EL (M024)` 路线。\n\n---\n\n## 一、今日三篇论文速览与模块对比矩阵\n\n| ID | 论文标题 / 简题 | 会议/年份 | 核心领域 | 解决的核心痛点 | 提炼模块 ID | 信息完整度 | 详情笔记 |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n| P013 | RareCLIP: Rarity-aware Online Zero-shot Industrial Anomaly Detection | ICCV 2025 | 在线零样本 / 异常检测 / VLM | 离线零样本忽视异常稀疏性，批处理零样本显存耗时失控 | M031, M032 | Full PDF | [P013 笔记](../knowledge-base/papers/P013_2026-12-29_rareclip.md) |\n| P014 | ADPretrain: Advancing Industrial Anomaly Detection via Anomaly Representation Pretraining | NeurIPS 2025 | 表征预训练 / 对比学习 / 异常检测 | ImageNet 预训练无正常/异常概念且与工业图域偏移 | M033, M034, M035 | Full PDF | [P014 笔记](../knowledge-base/papers/P014_2026-12-29_adpretrain.md) |\n| P015 | Exploring Intrinsic Normal Prototypes within a Single Image for Universal Anomaly Detection | CVPR 2025 | 通用异常检测 / DINOv2-R | 外部训练集原型与待测图存在正常性错位导致误报/漏检 | M036, M037, M038 | Full PDF | [P015 笔记](../knowledge-base/papers/P015_2026-12-29_inp-former.md) |\n\n> 本期 3 篇均已完成 `Full PDF` 核对；仓库环境版本、权重文件体积（如 ADPretrain 83.5 MB 投影器、INP-Former 139.8M/98 GFLOPs）、以及“INP-Former 附录 S8 零样本 MVTec 为 80.8%/88.0% 而非多类 99.7%/98.5%”等工程提示已在各论文卡内与 PDF 正文分开标注。\n\n---\n\n## 二、今日三篇组合可行性诊断（Anti-Forcing 评估）\n\n- **总体判定**：`局部模块可迁移 + 底层机制强互补（按骨干与算力分层落地，切忌强拼三套异构权重）`\n- **逐对兼容性分析**：\n\n| 论文组合对 | 兼容性评级 | 真互补 / 假拼接说明 | 接口与假设冲突点 |\n| :--- | :--- | :--- | :--- |\n| P013 × P015 | 强互补（机制层可直接耦合） | 跨图统计支持度（`M031`）与单图内在原型（`M036`）精准互填死穴：`M031` 兜底 `P015` Sec. 5 自陈的大面积/重复缺陷漏检，`M036` 兜底 `P013` 全局 $X\\%$ 对罕见晶粒批次误伤 | 原文骨干不同（CLIP-L `518px` vs DINOv2-R-B `392px`），**不可直接拼权重**；须统一抽离算法落回同一 `DINOv2-S/14` 缓存 |\n| P013 × P014 | 强互补（上下游串联） | `P014` 升级特征判别空间，`P013 M031` 将检索决策从单近邻升级为跨图共支持度；两者可共同压低随机晶粒误报 | `P014` 公开投影器绑死 `DINOv2-B/14 (224px)`，须与原生 `DINOv2-B` 做严格控变量对照，不能混入现有 `S/14` 缓存 |\n| P014 × P015 | 局部模块可迁移 | 均利用参考剥离正常模式（残差减法 vs INP 引导重建）；`P014 M035` 语义对齐检索可辅助核验参考分布 | 输入尺寸（`224²` vs `392²`）、层位与训练目标不同，同时叠加两套训练头收益不明且违背单卡轻量原则 |\n\n---\n\n## 三、核心创新 Idea 提案\n\n### Idea 1（今日首推）：DualRef-RareINP — 跨图稀有度支持与图内正常原型双参照门控 AnomalyDINO `[今日内组合 | 跨日联动]`\n\n- **来源血统**：主干 `AnomalyDINO`（现有 `DINOv2-S/14`, `224px` Poly 缓存，零训练零新网络） + 融入 `P013`（`M031` 跨图独立支持度 Top-$X\\%$ 稀有度评分） + 融入 `P015`（`M036` 图内内在正常原型思想的免训练低分锚定版） + 跨日复用 `P006`（`M013` G2L 风格匹配正常子库，延续已收藏 `GrainEnv-AD`） + 跨日复用 `P002`（`M006` 正常验证集 Z-Score 校准） + 可选叠加 `P003`（`M007` Pre-Softmax 双向互惠核验）\n- **目标痛点与动机**：多晶硅（Poly）正常晶粒纹理高度随机且跨批次漂移，原始 `AnomalyDINO` 仅凭最近邻距离 `s_base` 极易把“仅在少数正常硅片出现的罕见晶粒交界”判成异常；但若无脑降低高分区域又会导致重复裂纹或大面积暗斑漏检。**`P015` Sec. 5 作者明确提出未来工作应将单图 INP 与外部原型结合**——本方案以零训练纯矩阵方式抢先闭环验证这一双参照机制。\n- **融合架构图**：\n\n```mermaid\nflowchart LR\n    Q[\"待测图 DINOv2-S/14 缓存 (224px)\"] --> G0[\"G0: AnomalyDINO 最近邻距离 s_base\"]\n    Bank[\"正常参考库 (按图像ID分桶)\"] --> G2L[\"风格子库检索 (跨日 P006 / M013)\"]\n    G2L --> B[\"分支 B: 跨图 Top-X% 支持度稀有度 (P013 / M031)\"]\n    Q --> B\n    G0 --> Anch[\"筛选低异常分区域提取 K=6 图内正常原型 (P015 / M036 免训练版)\"]\n    Q --> Anch\n    Anch --> C[\"分支 C: 图内原型最近余弦偏差 s_inp\"]\n    B --> Cal[\"正常验证集 Z-Score 尺度校准 (跨日 P002 / M006)\"]\n    C --> Cal\n    G0 --> Gate{\"非强缺陷红线 且 双参照一致判正常?\"}\n    Cal --> Gate\n    Gate -->|\"是 (双证据共认晶粒误报)\"| Damp[\"有限度降分修正 (受最大抑制上限约束)\"]\n    Gate -->|\"否 (证据冲突或强裂纹)\"| Keep[\"保留原始 s_base\"]\n    Damp --> Out[\"输出校准后异常图与图像分数\"]\n    Keep --> Out\n```\n\n- **超越简单拼接（1+1>2 化学反应）**：\n  - 不是把 `s_base`、`s_rarity`、`s_inp` 简单加权求和（传统 OR/平均融合无法防止单侧失效），而是构造**非对称“强缺陷红线 + 双参照 AND 抑噪门控”**：\n    1. **跨图支持度（`M031`）兜底图内原型（`M036`）**：若图像存在大面积暗斑或重复裂纹，低分锚定原型可能被轻微污染导致 `s_inp` 偏低，但这些缺陷在外部多张独立正常硅片上缺乏 Top-$X\\%$ 支持，门控立即拒绝降分；\n    2. **图内原型（`M036`）兜底跨图支持度（`M031`）**：若当前硅片处于极端批次（全局外观偏离参考库），但某个晶粒边缘在当前图自身多个低分区域反复出现（`s_inp` 低），同时经 `M013` G2L 匹配到风格相近子库后支持度回升，门控可精准抑制晶粒误报；\n    3. **可选 `P003 M007` 互惠核验**：在计算 `M031` 逐图最大相似度前检查 Pre-Softmax 互惠性，进一步剔除单向“枢纽 Patch”凑数。\n- **最小可行实验与消融验证设计（MVP）**：\n  - **数据集与协议**：严格遵守**旧 Poly 划分仅作历史对照**，新泛化结论采用 **ELPV 组件 ID 分组协议**（开发集定参数，测试集零接触调参）；像素级细裂纹定位使用 **UCF-EL**（有像素 GT）。\n  - **对照基线与消融组**：\n    - `G0`：原始 AnomalyDINO（固定现有 `DINOv2-S/14` 缓存）；\n    - `G0+B`：叠加 `M031` 跨图独立支持度（验证核心假设：多图共支持是否优于单最近邻）；\n    - `G0+C`：叠加免训练版 `M036` 低分锚定 6 原型图内偏差；\n    - `G0+B+C`：双参照 AND 门控 + `M006` 校准（无风格子库）；\n    - `G0+B(G2L)+C`：接入 `P006 M013` 同风格子库（完整 `DualRef-RareINP`）；\n    - `Ctrl-Rand`：同等参考规模的随机参考对照，排除单纯参考量差异。\n  - **关键指标**：Image AUROC、AP、**Q95 阈值误报率**、缺陷召回率（**必须单列“重复裂纹 / 大面积暗斑”困难切片检查漏检**）、额外推理耗时（ms/图）；UCF-EL 另报 Pixel AUROC / AUPRO / IoU。\n- **四维评估**：\n\n| 创新性 | 工程可行性 | 算力/资源需求 | 主要风险与缓解方案 |\n| :--- | :--- | :--- | :--- |\n| ⭐⭐⭐⭐⭐（直接落地 `P015` Sec. 5 作者指明的单图+外部双参照方向，且零训练解决误报/漏检拉锯） | ⭐⭐⭐⭐⭐（复用现有 `S/14` 缓存，纯 NumPy/Torch 矩阵运算当天可出消融） | 极低（无需 GPU 重训，CPU/单卡毫秒级附加计算） | ① 重复裂纹/大面积缺陷压低召回 → 强制设高分缺陷红线 + 跨图 AND 门控并单列切片监控；② 全局 `X%` 误杀罕见正常批次 → 结合 `M013` G2L 风格子库并扫描 `X ∈ (10%, 20%, 30%)`（仅在开发集选）。 |\n\n---\n\n### Idea 2：Aligned-ADPretrain — 语义对齐参考引导的残差对比特征空间与跨图稀有度检索 `[今日内组合 | 跨日联动]`\n\n- **来源血统**：主干 `P014`（`M033` 公开 83.5 MB `DINOv2-B` 投影器 + `M034` 中心平移角度/范数表征与 `FeatureNorm`） + 融入 `P014`（`M035` 网格码本 KL 语义对齐参考检索，对照 `P006 M013`） + 融入 `P013`（`M031` 跨图独立支持度替换传统 PaDiM） + 跨日复用 `P002`（`M006` 正常验证集 Z-Score 校准）\n- **目标痛点与动机**：单纯换用更大的 backbone 容易混淆“模型容量红利”与“异常表征红利”。`P014` 虽在 DINOv2-B + PatchCore 上大幅提点，但 **Table 1 明确暴露 PaDiM 在 BTAD/MVTec3D 出现掉点**，且 **Appendix C 警告随机 8-shot 参考面对高变异纹理会保留大量残差噪声**。本方案在**不训练 RealIAD** 的前提下，验证“残差投影空间升级 + 语义对齐选参考 + 跨图稀有度检索”的联合收益。\n- **融合架构图**：\n\n```mermaid\nflowchart LR\n    Img[\"待测 EL 图 (224px, batch=1)\"] --> Matcher[\"轻量对齐选参考 (P014 / M035 网格 KL 或 P006 / M013)\"]\n    Ref[\"EL 正常参考池 (离线缓存直方图)\"] --> Matcher\n    Matcher --> Res[\"提取 DINOv2-B 4层残差特征 r^l = x^l - x* (P014)\"]\n    Img --> Res\n    Res --> Proj[\"冻结公开 LKV-Attn 投影器 (P014 / M033, 21.3M)\"]\n    Proj --> FN[\"无参 FeatureNorm 分数 (P014 / M034)\"]\n    Proj --> Rare[\"跨图 Top-X% 稀有度检索 (P013 / M031)\"]\n    FN --> Fuse[\"验证集 Z-Score 校准融合 (跨日 P002 / M006)\"]\n    Rare --> Fuse\n    Fuse --> Out[\"输出 EL 缺陷分数与热力图\"]\n```\n\n- **超越简单拼接（1+1>2 化学反应）**：\n  - `M035` 语义对齐选出的 Top-K 正常图直接决定 `r^l` 减法的“底噪水平”：先对齐晶粒/栅线空间分布再做残差投影，避免正常晶粒差被 `M033` 投影器错误放大成高范数离群点；\n  - 下游弃用易掉点的 PaDiM 高斯协方差，改用 `FeatureNorm`（全局判别范数）与 `M031`（多图共支持度）在 `M006` 校准后互补融合，同时评估特征空间与决策规则两层收益。\n- **最小可行实验与消融验证设计（MVP）**：\n  - **数据集与协议**：ELPV 组件 ID 分组划分（`224px`, `batch=1`, 独立 Torch 环境）；严格**固定同一 `DINOv2-B/14` 骨干**，排除“增大模型参数”混淆因素。\n  - **核心消融组**：① 原生 `DINOv2-B` + 最近邻（控变量基线）；② `DINOv2-B` + `M033`（随机 8-shot 参考）；③ `DINOv2-B` + `M033` + `M035`（语义对齐 8-shot 参考，另对照 `P006 M013`）；④ ③ + `FeatureNorm` 单独 vs + `M031` 单独 vs `M006` 校准融合。\n  - **关键指标**：Image AUROC、AP、FPR@95TPR、Q95 误报率；**务必实测并记录单卡 3090 峰值显存与单图耗时（ms/图）**（论文未报峰值显存）。\n- **四维评估**：\n\n| 创新性 | 工程可行性 | 算力/资源需求 | 主要风险与缓解方案 |\n| :--- | :--- | :--- | :--- |\n| ⭐⭐⭐⭐☆（把残差表征对参考覆盖敏感的盲点与语义对齐检索/稀有度决策闭环） | ⭐⭐⭐⭐☆（直接加载公开 83.5 MB 投影器，无需重训 RealIAD） | 中（单卡 3090 / 24GB 首选，需独立 Torch 1.13.1 环境，峰值显存待实测） | ① 公开投影器仅针对角度/RealIAD 分布，对灰度 EL 可能域偏移 → 严格与原生 DINOv2-B 控变量比对，若无净收益立即止损；② 不可直接加载至现有 S/14 缓存。 |\n\n---\n\n### Idea 3：INP-SoftDinomaly — 公开权重探针与外部锚定抗噪原型重建路线 `[跨日联动 | 模块重构]`\n\n- **来源血统**：主干 `P001`（Dinomaly `M001` 噪声瓶颈 + `M002` / `M003` 基线演进） + 升级为 `P015`（`M036` 6-INP 内在原型 + `M037` 去残差 ReLU 原型引导解码器 + `M038` 相对误差连续软挖掘） + 跨日复用 `P013`（`M031` 跨图支持度锚定防异常吸入原型） + 跨日复用 `P012`（`M029` 带下界 $w_{\\min}$ 的 IQR 软降权应对 ELPV `0.333/0.666` 不确定标注）\n- **目标痛点与动机**：Day 1 引入的 `P001` Dinomaly 虽简洁强悍，但仍需较大自注意力/线性注意力解码开销且存在硬阈值挖掘（0.1×）；`P015` 用仅 $M=6$ 个内在原型把解码注意力 MACs 压低 130×、全面刷新 MVTec/VisA/Real-IAD 多类 SOTA。但直接在 EL 上从头训 200 epochs 成本过高，且必须警惕 `P015` 在**大面积缺陷与不确定标注训练集**下的退化。\n- **融合架构图**：\n\n```mermaid\nflowchart LR\n    S1[\"Stage 1 (零训练探针): 公开 VisA / 4-shot INP-Former 权重\"] --> Probe[\"EL 单图推理提取 INP 距离图 (区分附录 S8 零样本基线)\"]\n    Probe --> Judge{\"探针能否抑制部分晶粒误报?\"}\n    Judge -->|\"否\"| Stop[\"及时止损: 保留 Idea 1 主线\"]\n    Judge -->|\"是\"| S2[\"Stage 2 (轻量微调): 冻结 DINOv2-R + M036/M037 (MACs 降 130x)\"]\n    Data[\"EL 训练集 (含 0.333/0.666 不确定样本)\"] --> W[\"IQR 软降权加权重下界 (跨日 P012 / M029)\"]\n    W --> Loss[\"M038 连续软挖掘 + L_c 一致性损失\"]\n    S2 --> Loss\n    Ext[\"外部正常库 M031 支持度核验 (P013)\"] --> S2\n    Loss --> Out[\"输出低开销抗噪重建异常图\"]\n```\n\n- **超越简单拼接（1+1>2 化学反应）**：\n  - 将 `P001` 演进为 `M037 + M038` 的同时，在训练期以 `P012 M029`（设权重下界 $w_{\\min}\\in[0.2,0.5]$）专门压低 ELPV `0.333/0.666` 模糊样本的权重，防止 INP Extractor 将可疑微缺陷学进正常原型；推理期以 `P013 M031` 核验提取出的 6 个原型是否在外部正常库有支持，阻断异常污染。\n- **最小可行实验与消融验证设计（MVP）**：\n  - **两阶段纪律**：\n    - **Stage 1（必做，零训练）**：直接加载官方公开 VisA / 4-shot 权重，`batch=1` 在 ELPV 开发集与 UCF-EL 上做前向探针（显式记录附录 S8 零样本基准 80.8%/88.0%，绝不与多类 99.7% 混淆），并注意作者已修正 GT mask 评估 bug。\n    - **Stage 2（仅 Stage 1 有效时启动）**：轻量微调对比 `P001`（`M002+M003`）vs `P015`（`M037+M038`）vs `+ M029(带 w_min 下界)`；严禁直接照搬 200 epochs 重训。\n  - **关键指标**：Image AUROC / AP / Q95 误报率、Recall（含模糊标签切片与细裂纹切片）、单图显存峰值与延迟。\n- **四维评估**：\n\n| 创新性 | 工程可行性 | 算力/资源需求 | 主要风险与缓解方案 |\n| :--- | :--- | :--- | :--- |\n| ⭐⭐⭐⭐☆（打通 P001→P015→P012→P013 完整重建抗噪演进链） | ⭐⭐⭐☆☆（Stage 1 极易，Stage 2 需独立环境与微调调参） | 中（Stage 1 推理 3090 batch=1 可行；Stage 2 轻量微调） | ① 零样本探针在 EL 域偏移严重 → 以 Stage 1 为硬止损闸门；② `M029` 过度收缩正常晶粒分布 → 强制设定权重下界 $w_{\\min}$ 并仅针对不确定/噪声样本。 |\n\n---\n\n## 四、跨日知识库联动记录\n\n| 唤醒的历史资产 | 触发关联维度 | 如何在今日报告中被复用 / 为什么最终放弃 |\n| :--- | :--- | :--- |\n| `P006` (`M013` G2L 风格子库) | 已收藏主线 `GrainEnv-AD` 延续 / 痛点互补 | 复用至 **Idea 1** 与 **Idea 2** 对照：为 `P013 M031` 提供同风格正常晶粒子库，规避全球固定 $X=30\\%$ 误伤罕见正常批次 |\n| `P002` (`M006` 正常验证集 Z-Score 校准) | 接口兼容 / 尺度对齐 | 复用至 **Idea 1** 与 **Idea 2**：对齐最近邻距离、稀有度分、图内原型偏差与 `FeatureNorm` 的量纲，并替代单峰失效的 `M015` |\n| `P003` (`M007` Pre-Softmax 双向互惠) | 痛点互补 | 作为 **Idea 1** 的可选增强项，过滤单向枢纽 Patch 假支持 |\n| `P001` (`M001`–`M003` Dinomaly) | 架构演进对比 | 在 **Idea 3** 中作为 `P015`（`M037`+`M038`）的直接前身与消融基线 |\n| `P012` (`M029` IQR 软降权) | 痛点互补（ELPV `0.333/0.666` 噪声） | 复用至 **Idea 3** Stage 2（强制带 $w_{\\min}$ 下界），防止不确定标注污染原型提取 |\n| **`P007` (`M016` DINOv3 位置去偏)** | **用户状态约束（`rejected`）** | **主动规避未复用**：用户已标记 `2026-12-27#idea-2`（`DualSpace-AD`）为 `rejected`，今日不重启该路径 |\n| **`P010` (`M024` AnomalyVFM 零样本)** | **用户状态约束（`rejected`）** | **主动规避未复用**：用户已标记 `2026-12-28#idea-1`（`DualParadigm-EL`）为 `rejected`，今日不接入 `AnomalyVFM` 零样本权重 |\n| `P006` (`M015` KDE-AT 双峰阈值) | 前置假设冲突 | **明确排除**：纯正常硅片呈单峰分布，强求双峰谷底阈值会致误报激增 |\n\n---\n\n## 五、今日知识库增量日志\n\n- **新增论文**：`P013`（RareCLIP）、`P014`（ADPretrain）、`P015`（INP-Former） → 已追加至 [index.md](../knowledge-base/index.md)\n- **新增模块**：`M031`–`M038`（共 8 个） → 已按分类追加至 [module-bank.md](../knowledge-base/module-bank.md)\n- **待跟进事项 / 优先行动建议**：\n  1. **最优先（当天零训练出结果）**：在现有 `DINOv2-S/14 (224px)` Poly 特征缓存上先实现 **Idea 1** 的 **`G0+B`（`M031` 跨图独立支持度）**，直接检验“多图共支持”是否比单最近邻更压低正常晶粒误报，同时保留强缺陷红线与重复裂纹切片检查。\n  2. **次优先（有独立环境与 3090 时）**：做 **Idea 2** 的控变量实验（固定 `DINOv2-B/14`，对比有无 `M033` 83.5 MB 投影器 + `M035` 对齐参考），实测峰值显存与单图耗时。\n  3. **低优先级探针**：仅在有余力时按 **Idea 3** Stage 1 用 `INP-Former` 公开权重做单图推理探针，暂不重训 200 epochs。\n"
+    },
     {
       "id": "2026-12-28",
       "file": "daily-ideas/2026-12-28.md",
@@ -1419,10 +1782,10 @@ window.__DAILY_IDEA_DATA__ = {
       "updatedAt": "2026-12-27T10:16:24.016Z"
     },
     "2026-12-28#idea-1": {
-      "status": "pending",
+      "status": "rejected",
       "note": "",
-      "starred": true,
-      "updatedAt": "2026-12-28T10:10:48.134Z"
+      "starred": false,
+      "updatedAt": "2026-12-28T13:52:15.941Z"
     }
   },
   "graph": {
@@ -1510,6 +1873,27 @@ window.__DAILY_IDEA_DATA__ = {
         "label": "P012 · CoMet",
         "sublabel": "ICCV 2025",
         "date": "2026-12-28"
+      },
+      {
+        "id": "P013",
+        "type": "paper",
+        "label": "P013 · RareCLIP",
+        "sublabel": "ICCV 2025",
+        "date": "2026-12-29"
+      },
+      {
+        "id": "P014",
+        "type": "paper",
+        "label": "P014 · ADPretrain",
+        "sublabel": "NeurIPS 2025",
+        "date": "2026-12-29"
+      },
+      {
+        "id": "P015",
+        "type": "paper",
+        "label": "P015 · INP-Former",
+        "sublabel": "CVPR 2025",
+        "date": "2026-12-29"
       },
       {
         "id": "M001",
@@ -1750,6 +2134,94 @@ window.__DAILY_IDEA_DATA__ = {
         "sublabel": "P012",
         "plugAndPlay": "中",
         "date": "2026-12-28"
+      },
+      {
+        "id": "M031",
+        "type": "module",
+        "label": "M031 · Cross-Image Top-X% Support Rarity Scorer",
+        "sublabel": "P013",
+        "plugAndPlay": "高",
+        "date": "2026-12-29"
+      },
+      {
+        "id": "M032",
+        "type": "module",
+        "label": "M032 · Sequential Coreset Sampling Dual-Bank + Loose Similarity",
+        "sublabel": "P013",
+        "plugAndPlay": "高",
+        "date": "2026-12-29"
+      },
+      {
+        "id": "M033",
+        "type": "module",
+        "label": "M033 · Residual-Feature Learnable KV-Subtraction Projector",
+        "sublabel": "P014",
+        "plugAndPlay": "高",
+        "date": "2026-12-29"
+      },
+      {
+        "id": "M034",
+        "type": "module",
+        "label": "M034 · Center-Shifted Angle + One-Sided Pseudo-Huber Norm Contrastive Pretraining",
+        "sublabel": "P014",
+        "plugAndPlay": "中",
+        "date": "2026-12-29"
+      },
+      {
+        "id": "M035",
+        "type": "module",
+        "label": "M035 · Grid-Codebook KL Semantic-Aligned Reference Matcher",
+        "sublabel": "P014",
+        "plugAndPlay": "高",
+        "date": "2026-12-29"
+      },
+      {
+        "id": "M036",
+        "type": "module",
+        "label": "M036 · Single-Image INP Extractor & Coherence Loss",
+        "sublabel": "P015",
+        "plugAndPlay": "高",
+        "date": "2026-12-29"
+      },
+      {
+        "id": "M037",
+        "type": "module",
+        "label": "M037 · Residual-Free ReLU INP-Guided Decoder",
+        "sublabel": "P015",
+        "plugAndPlay": "高",
+        "date": "2026-12-29"
+      },
+      {
+        "id": "M038",
+        "type": "module",
+        "label": "M038 · Relative-Error Soft Mining Loss",
+        "sublabel": "P015",
+        "plugAndPlay": "高",
+        "date": "2026-12-29"
+      },
+      {
+        "id": "2026-12-29#idea-1",
+        "type": "idea",
+        "label": "D5·Idea 1",
+        "sublabel": "DualRef",
+        "date": "2026-12-29",
+        "crossDay": true
+      },
+      {
+        "id": "2026-12-29#idea-2",
+        "type": "idea",
+        "label": "D5·Idea 2",
+        "sublabel": "Aligned",
+        "date": "2026-12-29",
+        "crossDay": true
+      },
+      {
+        "id": "2026-12-29#idea-3",
+        "type": "idea",
+        "label": "D5·Idea 3",
+        "sublabel": "INP",
+        "date": "2026-12-29",
+        "crossDay": true
       },
       {
         "id": "2026-12-28#idea-1",
@@ -2027,6 +2499,168 @@ window.__DAILY_IDEA_DATA__ = {
         "from": "P012",
         "to": "M030",
         "kind": "extracts",
+        "crossDay": false
+      },
+      {
+        "from": "P013",
+        "to": "M031",
+        "kind": "extracts",
+        "crossDay": false
+      },
+      {
+        "from": "P013",
+        "to": "M032",
+        "kind": "extracts",
+        "crossDay": false
+      },
+      {
+        "from": "P014",
+        "to": "M033",
+        "kind": "extracts",
+        "crossDay": false
+      },
+      {
+        "from": "P014",
+        "to": "M034",
+        "kind": "extracts",
+        "crossDay": false
+      },
+      {
+        "from": "P014",
+        "to": "M035",
+        "kind": "extracts",
+        "crossDay": false
+      },
+      {
+        "from": "P015",
+        "to": "M036",
+        "kind": "extracts",
+        "crossDay": false
+      },
+      {
+        "from": "P015",
+        "to": "M037",
+        "kind": "extracts",
+        "crossDay": false
+      },
+      {
+        "from": "P015",
+        "to": "M038",
+        "kind": "extracts",
+        "crossDay": false
+      },
+      {
+        "from": "M006",
+        "to": "2026-12-29#idea-1",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M007",
+        "to": "2026-12-29#idea-1",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M013",
+        "to": "2026-12-29#idea-1",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M031",
+        "to": "2026-12-29#idea-1",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M036",
+        "to": "2026-12-29#idea-1",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M006",
+        "to": "2026-12-29#idea-2",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M013",
+        "to": "2026-12-29#idea-2",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M031",
+        "to": "2026-12-29#idea-2",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M033",
+        "to": "2026-12-29#idea-2",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M034",
+        "to": "2026-12-29#idea-2",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M035",
+        "to": "2026-12-29#idea-2",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M001",
+        "to": "2026-12-29#idea-3",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M002",
+        "to": "2026-12-29#idea-3",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M003",
+        "to": "2026-12-29#idea-3",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M029",
+        "to": "2026-12-29#idea-3",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M031",
+        "to": "2026-12-29#idea-3",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M036",
+        "to": "2026-12-29#idea-3",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M037",
+        "to": "2026-12-29#idea-3",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M038",
+        "to": "2026-12-29#idea-3",
+        "kind": "inspires",
         "crossDay": false
       },
       {

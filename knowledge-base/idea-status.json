@@ -36,9 +36,9 @@
     "updatedAt": "2026-12-27T10:16:24.016Z"
   },
   "2026-12-28#idea-1": {
-    "status": "pending",
+    "status": "rejected",
     "note": "",
-    "starred": true,
-    "updatedAt": "2026-12-28T10:10:48.134Z"
+    "starred": false,
+    "updatedAt": "2026-12-28T13:52:15.941Z"
   }
 }
