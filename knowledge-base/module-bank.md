@@ -18,6 +18,8 @@
 | M024 | Attention QV-Proj LoRA + Confidence-Aware Anomaly Decoder（VFM 内部 LoRA 适配与置信度感知解码器） | P010 | 单张待测图 I -> 异常图 M_o + 置信度图 c + 图像分 A_o | 在 ViT Q/V/Proj 注入 LoRA(r=64) 演进内部表征并同时预测置信度，支持零样本推理 | 高 | 公开权重免训练推理 A100 约 20.5ms；KSDD 存在高 P-AUROC/低 P-F1 阈值敏感风险，须与正常库校准融合 |
 | M033 | Residual-Feature Learnable KV-Subtraction Projector（残差特征可学习 KV 减法注意力投影器） | P014 | 多层残差特征 r^l -> 高判别异常表征 z^l | 以 Nr=2048 可学习参考向量作 K/V、输入作 Q 做单层交叉注意力后减法残差剥离正常分布 | 高 | DINOv2-B 版 21.3M 参数/137.7G FLOPs（224²）；公开权重绑死 DINOv2-B 不可直接用于 S/14 缓存 |
 | M036 | Single-Image INP Extractor & Coherence Loss（单图内在正常原型提取器与一致性约束） | P015 | 多层 Patch 特征 F_Q -> M=6 个内在原型 P 与距离图 d_i | 少量可学习 Query 从待测图自身聚合主流正常纹理，并由最近原型余弦均值防吸入异常 | 高 | 隐含局部异常假设；遇大面积/重复缺陷或同分布逻辑异常易将异常吸入原型，须外部锚定 |
+| M041 | Compound Orthogonal Abnormality Prompt Bank（正常锚定复合正交异常提示库 CAP） | P017 | 共享正常 token V + K=10 组异常偏移 token -> 原型化细粒度异常嵌入 F_a 与正交损失 L_oc | 以共享正常基底叠加正交细粒度异常偏离并取平均原型，打破单一粗提示的同质化瓶颈 | 高 | 需辅助集监督微调提示；Table 3 显示单加 CAP 在工业 PRO 微跌（84.8→83.9），须与 M042 联用 |
+| M043 | ISD-IAD Planar Normalizing Flow Prompt Sampler（图相关/无关解耦平面流提示采样器） | P018 | 全局图特征 x + 自由状态向量 -> R 组多样提示嵌入与 ELBO 正则 L_p | 10 层可逆平面流解耦建模动态上下文与静态状态分布并 MC 采样，防辅助类过拟合 | 高 | RTX 3090 下 R=10 实测 388.5 ms/图；采样波动能否预测误判属待验证假设（原文未证） |
 
 ---
 
@@ -32,6 +34,8 @@
 | M028 | Dual-Source Self-Attention + Latent AdaIN Texture Preservation（双源注意力与潜空间 AdaIN 纹理保真 TP） | P011 | 生成潜变量/KV + 正常背景潜变量/KV + 掩膜 m -> 无缝融合潜变量 | 去噪后期注入正常背景 KV 并做 Masked AdaIN 色调纹理对齐，消除人工贴片痕迹 | 高 | 完整扩散版依赖 DDIM Inversion 缓存；非扩散场景可迁移为局部均值方差/频域纹理融合 |
 | M032 | Sequential Coreset Sampling Dual-Bank + Loose Similarity（SCS 顺序核心集双库与宽松相似度 LS） | P013 | 流式 Patch 特征 F_test + 双记忆库 (M_F, M_S) -> 定长双库与校准相似度 | 按前序最大余弦去冗余维持槽位稳定，再按 Top-Y%（1%）分位归一化截断补偿余弦连乘衰减 | 高 | RTX 3090 下 N_I,max=1000 仅 4520 MB/61.2 ms；Y% 过大（>2%）易拉低异常对比度 |
 | M037 | Residual-Free ReLU INP-Guided Decoder（去残差 ReLU 原型引导线性复杂度解码器） | P015 | 上层特征 f_D^(l-1) + 原型 P -> 重建特征 f_D^l | 将 K/V 锁死在 M=6 个正常原型上并移除首条残差连接、启用 ReLU 注意力，根除恒等映射 | 高 | 较标准自注意力 MACs 降 130.7×、K/V/A 显存降 ~128×；可直接替换 P001 M002 解码器 |
+| M039 | Sparse Probability Simplex Dictionary Lookup（概率单纯形稀疏字典查询 SPM / Sparsemax） | P016 | 查询特征 x_q + 正常字典特征 (F_K, F_V) -> 稀疏权重 ŵ、活跃支持数 t*、重建特征 x_r | 按 Algorithm 1 求解单纯形投影置零无关背景，允许少数相关正常 Patch 凸组合重建当前块 | 高 | 零参数可直接接入冻结 DINOv2 缓存；高参考量下须温度缩放 z 防过稠密或退化为 1-NN |
+| M044 | Residual Cross-Modal Attention Text-to-Patch Refiner（残差跨模态注意力对齐模块 RCA） | P018 | 动态文本嵌入 Z^t + Patch 特征 F^I -> 精化文本嵌入 F^t | 以动态采样文本作 Query、局部视觉特征作 K/V 做残差交叉注意力，桥接双模态细粒度对齐 | 高 | 极轻量单层注意力；Table 2 移除后 MVTec P-AUROC 跌 2.1、P-AP 跌 2.2 |
 
 ---
 
@@ -48,6 +52,8 @@
 | M030 | Loss-Covariance Adaptive Regularization + MAML Outer Loop（损失协方差自适应正则与元学习稳定器） | P012 | 互斥任务损失 (L_train, L_val) -> 自适应 L2 系数 λ(Σ) 与外环更新 | 以 det(Σ) 衡量训练-验证波动并增强 L2 正则，避免对软权重自证实过拟合 | 中 | 完整版需划分互斥任务并双层更新（Table 5 移除掉点 2.4）；轻量版可仅保留定期验证集正则 |
 | M034 | Center-Shifted Angle + One-Sided Pseudo-Huber Norm Contrastive Pretraining（中心平移角度与单边范数对比目标） | P014 | 带正常/异常掩膜的多层特征 -> 对比损失与无参 FeatureNorm 分数 | 减正常中心算角度对比并配合超球单边收缩/推出（r=0.4, Δr=0.75），支持直接取 L2 范数打分 | 中 | 预训练须冻结主干（解冻即崩塌）且需大规模掩膜异常数据；公开权重可直接推理 |
 | M038 | Relative-Error Soft Mining Loss（相对重建误差连续软挖掘损失） | P015 | 编码/解码特征 (f_Q^l, f_D^l) -> 温度幂次重加权余弦损失 L_sm | 按 w^l=(M^l/u(M^l))^γ（γ=3.0）连续放大难重建正常区域梯度，收窄正常与异常分布重叠 | 高 | 纯损失函数替换，升级 P001 M003 硬阈值 0.1× 缩放；须搭配防恒等映射瓶颈/解码器 |
+| M040 | Self-Supervised Q/K/V Dictionary Generators + CQC/TAC Regularization（自监督字典生成器与防过重建正则） | P016 | 正常参考图 + 合成异常查询图 -> 自适应 (F_Q, F_K, F_V) 与防过重建损失 | g_Q/g_K/g_V（Value 带残差）配合对比查询 L_CQC 与正常文本对齐 L_TAC 阻止异常被过度重建 | 中 | 完整版 30 epochs（RTX 3090 bs=24）；无 CLIP 场景可独立拔出 L_CQC 防过重建 |
+| M042 | Null-Regularized Top-M Patch Abnormality Prior（正常置零正则的 Top-M 块异常先验 DAP） | P017 | 待测图 Top-M 最可疑 Patch p_x -> 样本级异常偏移 Ω_x + 置零损失 L_prior | 仅从 Top-M 高分局部块提取样本先验注入异常提示，并逼迫正常图输出零向量防噪声污染 | 高 | 需图像级正常/异常标签施加 L_prior（Table 3 移除后工业 PRO 跌 1.2） |
 
 ---
 

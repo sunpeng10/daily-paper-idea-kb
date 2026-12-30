@@ -12,10 +12,10 @@
     "updatedAt": "2026-12-26T13:29:24.489Z"
   },
   "2026-12-26#idea-2": {
-    "status": "pending",
+    "status": "rejected",
     "note": "",
-    "starred": true,
-    "updatedAt": "2026-12-26T13:29:28.838Z"
+    "starred": false,
+    "updatedAt": "2026-12-29T08:59:59.362Z"
   },
   "2026-12-27#idea-2": {
     "status": "rejected",
@@ -33,12 +33,24 @@
     "status": "pending",
     "note": "",
     "starred": true,
-    "updatedAt": "2026-12-27T10:16:24.016Z"
+    "updatedAt": "2026-12-29T09:00:27.210Z"
   },
   "2026-12-28#idea-1": {
     "status": "rejected",
     "note": "",
     "starred": false,
     "updatedAt": "2026-12-28T13:52:15.941Z"
+  },
+  "2026-12-29#idea-1": {
+    "status": "pending",
+    "note": "",
+    "starred": true,
+    "updatedAt": "2026-12-29T09:27:12.837Z"
+  },
+  "2026-12-29#idea-3": {
+    "status": "running",
+    "note": "",
+    "starred": false,
+    "updatedAt": "2026-12-29T10:31:55.805Z"
   }
 }
