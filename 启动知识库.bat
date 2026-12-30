@@ -11,4 +11,4 @@ if errorlevel 1 (
 )
 
 node scripts\serve.mjs --open
-pause
+if errorlevel 1 pause

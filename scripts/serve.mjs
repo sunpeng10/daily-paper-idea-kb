@@ -15,7 +15,17 @@ const STATUS_PATH = path.join(ROOT_DIR, 'knowledge-base', 'idea-status.json');
 const HOST = '127.0.0.1';
 const BASE_PORT = Number(process.env.PORT || 4173);
 const SHOULD_OPEN = process.argv.includes('--open');
+const APP_ID = 'daily-paper-idea-viewer';
 const VALID_STATUSES = new Set(['pending', 'running', 'validated', 'rejected']);
+
+let activePort = BASE_PORT;
+let statusWriteChain = Promise.resolve();
+
+function enqueueStatusWrite(task) {
+  const result = statusWriteChain.then(task);
+  statusWriteChain = result.catch(() => {});
+  return result;
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -78,9 +88,22 @@ function loadStatusMap() {
 
 function saveStatusMapAtomic(map) {
   fs.mkdirSync(path.dirname(STATUS_PATH), { recursive: true });
-  const tmpPath = `${STATUS_PATH}.tmp.${process.pid}`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(map, null, 2)}\n`, 'utf-8');
-  fs.renameSync(tmpPath, STATUS_PATH);
+  const content = `${JSON.stringify(map, null, 2)}\n`;
+  const tmpPath = `${STATUS_PATH}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    fs.writeFileSync(tmpPath, content, 'utf-8');
+    fs.renameSync(tmpPath, STATUS_PATH);
+  } catch (err) {
+    if (err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EXDEV')) {
+      fs.writeFileSync(STATUS_PATH, content, 'utf-8');
+    } else {
+      throw err;
+    }
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+  }
 }
 
 function serveFileSafe(res, baseDir, relUrlPath, { inlinePdf = false } = {}) {
@@ -109,7 +132,10 @@ function serveFileSafe(res, baseDir, relUrlPath, { inlinePdf = false } = {}) {
   const ext = path.extname(fullPath).toLowerCase();
   const headers = {
     'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-    'Cache-Control': ext === '.json' || ext === '.js' ? 'no-cache' : 'public, max-age=300',
+    'Cache-Control':
+      ext === '.html' || ext === '.css' || ext === '.json' || ext === '.js'
+        ? 'no-cache'
+        : 'public, max-age=300',
   };
   if (inlinePdf && ext === '.pdf') {
     headers['Content-Disposition'] = `inline; filename*=UTF-8''${encodeURIComponent(path.basename(fullPath))}`;
@@ -123,6 +149,17 @@ const server = http.createServer(async (req, res) => {
   const pathname = url.pathname;
 
   try {
+    if (req.method === 'GET' && pathname === '/api/health') {
+      sendJson(res, 200, {
+        ok: true,
+        app: APP_ID,
+        rootDir: ROOT_DIR,
+        pid: process.pid,
+        port: activePort,
+      });
+      return;
+    }
+
     if (req.method === 'GET' && pathname === '/api/data') {
       const data = buildKnowledgeBaseData(ROOT_DIR);
       writeWebDataFiles(data, ROOT_DIR);
@@ -145,34 +182,42 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      const statusMap = loadStatusMap();
-      const prev = statusMap[key] || { status: 'pending', note: '', starred: false };
-      const nextStatus =
-        body.status !== undefined
-          ? VALID_STATUSES.has(body.status)
-            ? body.status
-            : null
-          : prev.status;
+      const outcome = await enqueueStatusWrite(async () => {
+        const statusMap = loadStatusMap();
+        const prev = statusMap[key] || { status: 'pending', note: '', starred: false };
+        const nextStatus =
+          body.status !== undefined
+            ? VALID_STATUSES.has(body.status)
+              ? body.status
+              : null
+            : prev.status;
 
-      if (nextStatus === null) {
+        if (nextStatus === null) {
+          return { invalid: true };
+        }
+
+        const nextEntry = {
+          status: nextStatus,
+          note: body.note !== undefined ? String(body.note) : prev.note || '',
+          starred: body.starred !== undefined ? Boolean(body.starred) : Boolean(prev.starred),
+          updatedAt: new Date().toISOString(),
+        };
+
+        statusMap[key] = nextEntry;
+        saveStatusMapAtomic(statusMap);
+
+        const data = buildKnowledgeBaseData(ROOT_DIR);
+        writeWebDataFiles(data, ROOT_DIR);
+
+        return { ok: true, key, entry: nextEntry, stats: data.stats };
+      });
+
+      if (outcome.invalid) {
         sendJson(res, 400, { error: 'Invalid status value' });
         return;
       }
 
-      const nextEntry = {
-        status: nextStatus,
-        note: body.note !== undefined ? String(body.note) : prev.note || '',
-        starred: body.starred !== undefined ? Boolean(body.starred) : Boolean(prev.starred),
-        updatedAt: new Date().toISOString(),
-      };
-
-      statusMap[key] = nextEntry;
-      saveStatusMapAtomic(statusMap);
-
-      const data = buildKnowledgeBaseData(ROOT_DIR);
-      writeWebDataFiles(data, ROOT_DIR);
-
-      sendJson(res, 200, { ok: true, key, entry: nextEntry, stats: data.stats });
+      sendJson(res, 200, outcome);
       return;
     }
 
@@ -195,16 +240,101 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+function openBrowserUrl(url) {
+  try {
+    spawn('cmd', ['/c', 'start', '', url], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    }).unref();
+  } catch {}
+}
+
+function probeExistingServer(port) {
+  return new Promise((resolve) => {
+    const req = http.get(
+      { host: HOST, port, path: '/api/health', timeout: 800 },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          resolve(null);
+          return;
+        }
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
+            resolve(parsed && typeof parsed === 'object' ? parsed : null);
+          } catch {
+            resolve(null);
+          }
+        });
+      }
+    );
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(null);
+    });
+  });
+}
+
+function triggerRemoteRebuild(port) {
+  return new Promise((resolve) => {
+    const req = http.request(
+      { host: HOST, port, path: '/api/rebuild', method: 'POST', timeout: 3000 },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode >= 200 && res.statusCode < 300);
+      }
+    );
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.end();
+  });
+}
+
+function normalizeDirForCompare(dirPath) {
+  return path.resolve(String(dirPath || '')).toLowerCase();
+}
+
 function startListening(port, maxPort = BASE_PORT + 10) {
-  server.once('error', (err) => {
-    if (err.code === 'EADDRINUSE' && port < maxPort) {
-      startListening(port + 1, maxPort);
-    } else {
-      console.error('[serve] 无法启动服务:', err.message);
-      process.exit(1);
+  server.once('error', async (err) => {
+    if (err.code === 'EADDRINUSE') {
+      const health = await probeExistingServer(port);
+      const sameRoot =
+        health?.rootDir &&
+        normalizeDirForCompare(health.rootDir) === normalizeDirForCompare(ROOT_DIR);
+      if (health?.ok && health.app === APP_ID && sameRoot) {
+        await triggerRemoteRebuild(port);
+        const url = `http://${HOST}:${port}`;
+        console.log('');
+        console.log('======================================================');
+        console.log('  检测到知识库服务已在运行，直接复用现有实例');
+        console.log(`  访问地址: ${url} (PID: ${health.pid || 'unknown'})`);
+        console.log('  已触发数据刷新，当前启动窗口将自动关闭');
+        console.log('======================================================');
+        console.log('');
+        if (SHOULD_OPEN) {
+          openBrowserUrl(url);
+        }
+        setTimeout(() => process.exit(0), 600);
+        return;
+      }
+      if (port < maxPort) {
+        startListening(port + 1, maxPort);
+        return;
+      }
     }
+    console.error('[serve] 无法启动服务:', err.message);
+    process.exit(1);
   });
   server.listen(port, HOST, () => {
+    activePort = port;
     const initialData = buildKnowledgeBaseData(ROOT_DIR);
     writeWebDataFiles(initialData, ROOT_DIR);
     const url = `http://${HOST}:${port}`;
@@ -217,13 +347,7 @@ function startListening(port, maxPort = BASE_PORT + 10) {
     console.log('======================================================');
     console.log('');
     if (SHOULD_OPEN) {
-      try {
-        spawn('cmd', ['/c', 'start', '', url], {
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: true,
-        }).unref();
-      } catch {}
+      openBrowserUrl(url);
     }
   });
 }

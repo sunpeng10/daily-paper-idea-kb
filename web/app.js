@@ -15,6 +15,7 @@ const state = {
   paperFilter: { query: '', fidelity: 'all', domain: 'all' },
   moduleFilter: { query: '', category: 'all', plug: 'all' },
   starredFilter: { query: '', status: 'all', sort: 'updated' },
+  rejectedFilter: { query: '', noteFilter: 'all', sort: 'updated' },
   selectedModules: new Set(),
   expandedIdeas: new Set(),
   openNoteIdeas: new Set(),
@@ -54,12 +55,26 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-function showToast(msg) {
+function showToast(msg, { isError = false, duration } = {}) {
   const el = document.createElement('div');
-  el.className = 'toast';
+  el.className = isError ? 'toast is-error' : 'toast';
   el.textContent = msg;
   toastContainerEl.appendChild(el);
-  setTimeout(() => el.remove(), 2600);
+  const timeoutMs = duration ?? (isError ? 5200 : 2600);
+  setTimeout(() => el.remove(), timeoutMs);
+}
+
+function setConnectionStatus(mode) {
+  if (mode === 'live') {
+    modeIndicatorEl.textContent = '实时本地服务 · 自动同步';
+    modeIndicatorEl.classList.remove('is-offline');
+  } else if (mode === 'disconnected') {
+    modeIndicatorEl.textContent = '本地服务已断开（请重新启动 bat）';
+    modeIndicatorEl.classList.add('is-offline');
+  } else {
+    modeIndicatorEl.textContent = '离线只读模式（请用 bat 启动）';
+    modeIndicatorEl.classList.add('is-offline');
+  }
 }
 
 function getTheme() {
@@ -309,18 +324,39 @@ function updateStarredBadge() {
   badgeEl.classList.toggle('has-stars', count > 0);
 }
 
+function getRejectedIdeaEntries() {
+  const entries = [];
+  for (const report of state.data?.reports || []) {
+    for (const idea of report.ideas || []) {
+      const statusEntry = getIdeaStatus(idea.key);
+      if (statusEntry.status === 'rejected') {
+        entries.push({ report, idea, statusEntry });
+      }
+    }
+  }
+  return entries;
+}
+
+function updateRejectedBadge() {
+  const badgeEl = document.getElementById('nav-count-rejected');
+  if (!badgeEl) return;
+  const count = getRejectedIdeaEntries().length;
+  badgeEl.textContent = count;
+  badgeEl.classList.toggle('has-rejected', count > 0);
+}
+
 async function loadData({ silent = false } = {}) {
   try {
     const res = await fetch('/api/data', { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     state.data = await res.json();
     state.liveMode = true;
-    modeIndicatorEl.textContent = '实时本地服务 · 自动同步';
+    setConnectionStatus('live');
   } catch {
     if (window.__DAILY_IDEA_DATA__) {
       state.data = window.__DAILY_IDEA_DATA__;
       state.liveMode = false;
-      modeIndicatorEl.textContent = '离线只读模式（请用 bat 启动）';
+      setConnectionStatus('offline');
     } else {
       mainEl.innerHTML = `<div class="empty-state">未找到知识库数据，请先运行 <code>node scripts/build-data.mjs</code> 或双击 <code>启动知识库.bat</code>。</div>`;
       return;
@@ -342,6 +378,7 @@ function updateSidebar() {
   document.getElementById('nav-count-papers').textContent = stats.paperCount;
   document.getElementById('nav-count-modules').textContent = stats.moduleCount;
   updateStarredBadge();
+  updateRejectedBadge();
 
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.view === state.view);
@@ -370,8 +407,8 @@ function updateSidebar() {
 
 async function saveIdeaStatus(key, patch) {
   if (!state.liveMode) {
-    showToast('当前为离线只读模式，请双击「启动知识库.bat」后再保存状态');
-    return;
+    showToast('当前为离线只读模式，请双击「启动知识库.bat」后再保存状态', { isError: true });
+    return false;
   }
   try {
     const res = await fetch('/api/idea-status', {
@@ -381,17 +418,32 @@ async function saveIdeaStatus(key, patch) {
     });
     const result = await res.json();
     if (!res.ok) throw new Error(result.error || '保存失败');
+    setConnectionStatus('live');
     state.data.ideaStatus[key] = result.entry;
     state.data.stats = result.stats;
     updateStarredBadge();
+    updateRejectedBadge();
     showToast('已保存至 knowledge-base/idea-status.json');
     // Update KPI counters softly without destroying editor focus if needed
     const valEl = document.getElementById('kpi-validated');
     if (valEl) valEl.textContent = result.stats.validatedCount;
     const runEl = document.getElementById('kpi-running');
     if (runEl) runEl.textContent = `实验中 ${result.stats.runningCount} · 跨日 ${result.stats.crossDayIdeaCount}`;
+    return true;
   } catch (err) {
-    showToast(`保存失败：${err.message}`);
+    const isNetworkErr =
+      err instanceof TypeError ||
+      /failed to fetch|networkerror|load failed/i.test(String(err?.message || ''));
+    if (isNetworkErr) {
+      setConnectionStatus('disconnected');
+      showToast(
+        `保存失败：当前端口 (${window.location.port || '默认'}) 的本地服务已断开，请切到已运行端口或双击「启动知识库.bat」后重试`,
+        { isError: true }
+      );
+    } else {
+      showToast(`保存失败：${err?.message || '未知错误'}`, { isError: true });
+    }
+    return false;
   }
 }
 
@@ -446,6 +498,12 @@ function renderIdeaCardHtml(idea, { showOrigin = false, report = null } = {}) {
           : ''
       }
 
+      ${
+        showOrigin && st.note && !isNoteOpen
+          ? `<div class="idea-note-preview"><strong>📝 实验/放弃备注：</strong>${escapeHtml(st.note)}</div>`
+          : ''
+      }
+
       <div class="idea-actions-row">
         <button type="button" class="btn-secondary" data-toggle-detail="${escapeHtml(idea.key)}">
           ${isExpanded ? '收起完整方案' : '展开 1+1>2 与 MVP 消融设计'}
@@ -497,8 +555,13 @@ function bindIdeaCardEvents(rerenderFn) {
     btn.addEventListener('click', async () => {
       const k = btn.dataset.saveNote;
       const ta = document.getElementById(`note-ta-${k}`);
-      await saveIdeaStatus(k, { note: ta ? ta.value : '' });
-      rerenderFn();
+      btn.disabled = true;
+      try {
+        const ok = await saveIdeaStatus(k, { note: ta ? ta.value : '' });
+        if (ok) rerenderFn();
+      } finally {
+        if (btn.isConnected) btn.disabled = false;
+      }
     });
   });
 
@@ -506,16 +569,36 @@ function bindIdeaCardEvents(rerenderFn) {
     btn.addEventListener('click', async () => {
       const k = btn.dataset.starKey;
       const cur = getIdeaStatus(k);
-      await saveIdeaStatus(k, { starred: !cur.starred });
-      rerenderFn();
+      btn.disabled = true;
+      try {
+        const ok = await saveIdeaStatus(k, { starred: !cur.starred });
+        if (ok) rerenderFn();
+      } finally {
+        if (btn.isConnected) btn.disabled = false;
+      }
     });
   });
 
   mainEl.querySelectorAll('[data-status-key]').forEach((sel) => {
     sel.addEventListener('change', async () => {
       const k = sel.dataset.statusKey;
+      const prevStatus = getIdeaStatus(k).status;
       sel.dataset.status = sel.value;
-      await saveIdeaStatus(k, { status: sel.value });
+      sel.disabled = true;
+      try {
+        const ok = await saveIdeaStatus(k, { status: sel.value });
+        if (!ok) {
+          sel.value = prevStatus;
+          sel.dataset.status = prevStatus;
+        } else if (
+          state.view === 'rejected' ||
+          (state.view === 'starred' && state.starredFilter.status !== 'all')
+        ) {
+          rerenderFn();
+        }
+      } finally {
+        if (sel.isConnected) sel.disabled = false;
+      }
     });
   });
 
@@ -696,6 +779,196 @@ function renderStarredView() {
   });
 
   bindIdeaCardEvents(renderStarredView);
+  hydrateMermaidDiagrams(mainEl);
+}
+
+function renderRejectedView() {
+  const allRejected = getRejectedIdeaEntries();
+  const q = state.rejectedFilter.query.trim().toLowerCase();
+
+  // Build pattern frequency stats across ALL rejected ideas
+  const domainCounts = new Map();
+  const paperCounts = new Map();
+  const moduleCounts = new Map();
+  let withNoteCount = 0;
+  const ignoreBadges = new Set(['跨日联动', '今日内组合', '模块重构', '优先验证', '今日首推', '今日单篇复用']);
+
+  for (const { idea, statusEntry } of allRejected) {
+    if (String(statusEntry.note || '').trim()) withNoteCount++;
+
+    const seenDomains = new Set();
+    for (const pid of idea.referencedPapers || []) {
+      paperCounts.set(pid, (paperCounts.get(pid) || 0) + 1);
+      const p = getPaper(pid);
+      if (p?.domains?.length) {
+        for (const d of p.domains) seenDomains.add(d);
+      }
+    }
+    if (!seenDomains.size) {
+      for (const b of idea.badges || []) {
+        if (b && !ignoreBadges.has(b)) seenDomains.add(b);
+      }
+    }
+    for (const d of seenDomains) {
+      domainCounts.set(d, (domainCounts.get(d) || 0) + 1);
+    }
+
+    for (const mid of idea.referencedModules || []) {
+      moduleCounts.set(mid, (moduleCounts.get(mid) || 0) + 1);
+    }
+  }
+
+  const topDomains = [...domainCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
+  const topPapers = [...paperCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
+  const topModules = [...moduleCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+
+  let filtered = allRejected.filter(({ report, idea, statusEntry }) => {
+    const hasNote = Boolean(String(statusEntry.note || '').trim());
+    if (state.rejectedFilter.noteFilter === 'with-note' && !hasNote) return false;
+    if (state.rejectedFilter.noteFilter === 'no-note' && hasNote) return false;
+    if (q) {
+      const hay = `${idea.title} ${idea.lineage} ${idea.motivation} ${statusEntry.note || ''} ${report.date} ${idea.referencedPapers.join(' ')} ${idea.referencedModules.join(' ')}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  filtered = [...filtered].sort((a, b) => {
+    if (state.rejectedFilter.sort === 'updated') {
+      const ta = a.statusEntry.updatedAt ? Date.parse(a.statusEntry.updatedAt) : 0;
+      const tb = b.statusEntry.updatedAt ? Date.parse(b.statusEntry.updatedAt) : 0;
+      if (tb !== ta) return tb - ta;
+    }
+    const dc = b.report.date.localeCompare(a.report.date);
+    if (dc !== 0) return dc;
+    return a.idea.index - b.idea.index;
+  });
+
+  const summaryHtml = allRejected.length
+    ? `
+      <section class="rejected-summary-card">
+        <div class="rejected-summary-header">
+          <div class="rejected-summary-title">放弃方向聚集分析（供 AI 避坑 &amp; 个人复盘）</div>
+          <span class="badge ${withNoteCount === allRejected.length ? 'badge-emerald' : 'badge-rose'}">
+            已写放弃原因 ${withNoteCount} / ${allRejected.length}
+          </span>
+        </div>
+        <div class="rejected-summary-grid">
+          <div class="rejected-summary-col">
+            <div class="rejected-summary-label">高频涉及方向 / 领域</div>
+            <div class="rejected-chip-list">
+              ${
+                topDomains.length
+                  ? topDomains
+                      .map(([d, c]) => `<span class="rejected-count-tag">${escapeHtml(d)} <strong>×${c}</strong></span>`)
+                      .join('')
+                  : `<span style="font-size:12px;color:var(--text-muted);">暂无统计</span>`
+              }
+            </div>
+          </div>
+          <div class="rejected-summary-col">
+            <div class="rejected-summary-label">高频涉及论文 (Pxxx)</div>
+            <div class="rejected-chip-list">
+              ${
+                topPapers.length
+                  ? topPapers
+                      .map(
+                        ([pid, c]) =>
+                          `<span style="display:inline-flex;align-items:center;gap:3px;"><button type="button" class="ref-chip" data-ref="${escapeHtml(pid)}">${escapeHtml(pid)}</button><span style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);">×${c}</span></span>`
+                      )
+                      .join('')
+                  : `<span style="font-size:12px;color:var(--text-muted);">暂无统计</span>`
+              }
+            </div>
+          </div>
+          <div class="rejected-summary-col">
+            <div class="rejected-summary-label">高频涉及模块 (Mxxx)</div>
+            <div class="rejected-chip-list">
+              ${
+                topModules.length
+                  ? topModules
+                      .map(
+                        ([mid, c]) =>
+                          `<span style="display:inline-flex;align-items:center;gap:3px;"><button type="button" class="ref-chip is-module" data-ref="${escapeHtml(mid)}">${escapeHtml(mid)}</button><span style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);">×${c}</span></span>`
+                      )
+                      .join('')
+                  : `<span style="font-size:12px;color:var(--text-muted);">暂无统计</span>`
+              }
+            </div>
+          </div>
+        </div>
+      </section>`
+    : '';
+
+  let bodyHtml;
+  if (!allRejected.length) {
+    bodyHtml = `
+      <div class="empty-state">
+        <div style="font-size:24px;margin-bottom:8px;color:var(--rose);">⊘</div>
+        <div style="margin-bottom:14px;">目前没有已放弃的 Idea。在任意 Idea 卡片右上角将状态改为 <strong>「已放弃」</strong>，它会自动汇总到这里用于排雷复盘。</div>
+        <button type="button" class="btn-primary" id="rejected-goto-ideas">前往每日 Idea 报告</button>
+      </div>`;
+  } else if (!filtered.length) {
+    bodyHtml = `<div class="empty-state">没有符合当前筛选条件的已放弃 Idea。</div>`;
+  } else {
+    bodyHtml = `<div class="idea-list">
+      ${filtered.map(({ report, idea }) => renderIdeaCardHtml(idea, { showOrigin: true, report })).join('')}
+    </div>`;
+  }
+
+  mainEl.innerHTML = `
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">已放弃 Idea</h1>
+        <p class="page-subtitle">共放弃 ${allRejected.length} 个 Idea · 汇总已排雷的论文、模块与方向，避免重复投入</p>
+      </div>
+      <span class="badge badge-rose">✕ ${allRejected.length}</span>
+    </div>
+
+    ${summaryHtml}
+
+    <div class="toolbar">
+      <input class="filter-input" id="rejected-search-input" type="text" placeholder="搜索放弃的 Idea 标题、备注、Pxxx/Mxxx 或日期..." value="${escapeHtml(state.rejectedFilter.query)}" />
+      <select class="filter-select" id="rejected-note-select">
+        <option value="all" ${state.rejectedFilter.noteFilter === 'all' ? 'selected' : ''}>全部记录</option>
+        <option value="with-note" ${state.rejectedFilter.noteFilter === 'with-note' ? 'selected' : ''}>已写放弃原因</option>
+        <option value="no-note" ${state.rejectedFilter.noteFilter === 'no-note' ? 'selected' : ''}>待补写放弃原因</option>
+      </select>
+      <select class="filter-select" id="rejected-sort-select">
+        <option value="updated" ${state.rejectedFilter.sort === 'updated' ? 'selected' : ''}>按最近更新</option>
+        <option value="date" ${state.rejectedFilter.sort === 'date' ? 'selected' : ''}>按报告日期</option>
+      </select>
+    </div>
+
+    ${bodyHtml}
+  `;
+
+  const gotoBtn = document.getElementById('rejected-goto-ideas');
+  if (gotoBtn) {
+    gotoBtn.addEventListener('click', () => {
+      state.view = 'ideas';
+      updateSidebar();
+      renderCurrentView();
+    });
+  }
+
+  document.getElementById('rejected-search-input').addEventListener('input', (e) => {
+    state.rejectedFilter.query = e.target.value;
+    renderRejectedView();
+    const el = document.getElementById('rejected-search-input');
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  });
+  document.getElementById('rejected-note-select').addEventListener('change', (e) => {
+    state.rejectedFilter.noteFilter = e.target.value;
+    renderRejectedView();
+  });
+  document.getElementById('rejected-sort-select').addEventListener('change', (e) => {
+    state.rejectedFilter.sort = e.target.value;
+    renderRejectedView();
+  });
+
+  bindIdeaCardEvents(renderRejectedView);
   hydrateMermaidDiagrams(mainEl);
 }
 
@@ -1209,6 +1482,7 @@ function renderGraphView() {
 function renderCurrentView() {
   if (state.view === 'ideas') renderIdeasView();
   else if (state.view === 'starred') renderStarredView();
+  else if (state.view === 'rejected') renderRejectedView();
   else if (state.view === 'papers') renderPapersView();
   else if (state.view === 'modules') renderModulesView();
   else if (state.view === 'graph') renderGraphView();
@@ -1353,8 +1627,10 @@ function renderSearchResults(rawQuery) {
     for (const i of r.ideas) {
       const hay = `${i.title} ${i.lineage} ${i.motivation} ${r.date}`.toLowerCase();
       if (!q || hay.includes(q)) {
-        const isStarred = Boolean(getIdeaStatus(i.key).starred);
-        items.push({ type: 'idea', id: i.key, badge: `D${r.dayIndex}·I${i.index}`, cls: '', title: i.title, starred: isStarred, sub: `${r.date} · ${i.motivation.slice(0, 72)}` });
+        const stEntry = getIdeaStatus(i.key);
+        const isStarred = Boolean(stEntry.starred);
+        const isRejected = stEntry.status === 'rejected';
+        items.push({ type: 'idea', id: i.key, badge: `D${r.dayIndex}·I${i.index}`, cls: '', title: i.title, starred: isStarred, rejected: isRejected, sub: `${r.date} · ${i.motivation.slice(0, 72)}` });
       }
     }
   }
@@ -1368,6 +1644,7 @@ function renderSearchResults(rawQuery) {
           <div class="search-result-title">
             <span class="ref-chip ${it.cls}">${escapeHtml(it.badge)}</span>
             ${it.starred ? `<span style="color:var(--amber);" title="已收藏">★</span>` : ''}
+            ${it.rejected ? `<span class="badge badge-rose" style="font-size:10.5px;padding:0 6px;">已放弃</span>` : ''}
             <span>${escapeHtml(it.title)}</span>
           </div>
           <div class="search-result-sub">${escapeHtml(it.sub)}</div>
@@ -1556,6 +1833,22 @@ document.addEventListener('keydown', (e) => {
     closeSearchModal();
     closeMermaidModal();
     closeDrawer();
+  }
+});
+
+document.addEventListener('visibilitychange', async () => {
+  if (
+    document.visibilityState === 'visible' &&
+    state.liveMode &&
+    modeIndicatorEl.classList.contains('is-offline')
+  ) {
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' });
+      if (res.ok) {
+        setConnectionStatus('live');
+        showToast('本地服务已重新连接');
+      }
+    } catch {}
   }
 });
 
