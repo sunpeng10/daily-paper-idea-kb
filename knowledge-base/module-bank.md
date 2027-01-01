@@ -36,6 +36,7 @@
 | M037 | Residual-Free ReLU INP-Guided Decoder（去残差 ReLU 原型引导线性复杂度解码器） | P015 | 上层特征 f_D^(l-1) + 原型 P -> 重建特征 f_D^l | 将 K/V 锁死在 M=6 个正常原型上并移除首条残差连接、启用 ReLU 注意力，根除恒等映射 | 高 | 较标准自注意力 MACs 降 130.7×、K/V/A 显存降 ~128×；可直接替换 P001 M002 解码器 |
 | M039 | Sparse Probability Simplex Dictionary Lookup（概率单纯形稀疏字典查询 SPM / Sparsemax） | P016 | 查询特征 x_q + 正常字典特征 (F_K, F_V) -> 稀疏权重 ŵ、活跃支持数 t*、重建特征 x_r | 按 Algorithm 1 求解单纯形投影置零无关背景，允许少数相关正常 Patch 凸组合重建当前块 | 高 | 零参数可直接接入冻结 DINOv2 缓存；高参考量下须温度缩放 z 防过稠密或退化为 1-NN |
 | M044 | Residual Cross-Modal Attention Text-to-Patch Refiner（残差跨模态注意力对齐模块 RCA） | P018 | 动态文本嵌入 Z^t + Patch 特征 F^I -> 精化文本嵌入 F^t | 以动态采样文本作 Query、局部视觉特征作 K/V 做残差交叉注意力，桥接双模态细粒度对齐 | 高 | 极轻量单层注意力；Table 2 移除后 MVTec P-AUROC 跌 2.1、P-AP 跌 2.2 |
+| M050 | Intra-Image VPK Feature-Gated Encoder + Connected-Region Pooling（图内视觉先验软门控与连通域池化 VLPF） | P021 | 图内 Patch 特征 F_patch + 中间层激活 -> 重加权编码特征与区域精化特征 | 用 Top-m_k 自相似补值定位可疑区并以 1.2/0.8 温和门控中间层，再与文本掩膜交集做连通域池化 | 高 | 免训练版 VLPF* 可直接插拔提升 MuSc P-F1 +0.8%；反相可作 INP 抗污染屏蔽门控 |
 
 ---
 
@@ -64,6 +65,9 @@
 | M004 | Match-of-Thought（MoT 思维匹配规则生成） | P002 | 少量正常图 + 约束文本 -> 兴趣词表（含背景）+ 组合匹配规则 | 将高层逻辑规划与测试期视觉检测解耦，规避直接用 LMM 推理产生的计数/空间幻觉 | 高 | 需领域对象可被自然语言明确描述；离线一次性调用 GPT-4V |
 | M012 | Heuristic-Pruned Bottom-Up Pairwise Mask Tournament（启发式初筛 + 自底向上成对锦标赛选模 SMS） | P005 | 原图 I + 候选 Mask 集合 + 相似度图 sim_i -> 最终优选 Mask m̂ | 以自相似相关性加边界接触率初筛 Top-K，再自底向上成对比较，减少多候选一次选择幻觉 | 高 | 排序框架与裁判解耦；原版 Qwen2.5-VL-7B 耗时 30.59s/图（17.90 GB），轻量部署需换用视觉双证据打分器 |
 | M023 | 3-Stage Synthetic Generator + DINOv2 Feature-Diff Filter（三阶段缺陷合成与特征差分质检过滤器） | P010 | 成对图 (I, I_a) + 冻结 DINOv2 -> 过滤后异常图与二值 Mask M | 计算成对 DINOv2 余弦距离 max(M_d)>T (T=0.3) 自动剔除约 30% 失效样本并提取 Mask | 高 | 过滤器可独立脱离 FLUX 接入任意合成流；Table 5 移除后 P-AUC 暴跌 14.6 点 |
+| M046 | OPTICS + Farthest Hard-Normal Prototype Compression（OPTICS 密度中心 + 困难正常边界压缩 PTS） | P019 | 逐位置原始正常模板集 + 预算 K -> K 张代表模板 | 先用 OPTICS 保留高密度简单正常中心，再用最大总余弦距离贪心补齐边界困难正常原型 | 高 | 离线压缩提速 5.5×（26.1 FPS）；强假设模板库无污染，脏库下须前置 P020 M047/M048 |
+| M047 | Reflective-Symmetry Class Cardinality Predictor & Elbow Tail Sampler（反射对称类规模预测与肘部长尾采样器 TailSampler） | P020 | 无标签训练图全局嵌入 {e_i} -> 估计类规模 κ_i 与长尾样本集 S_tail | 半角 p=85% 自适应半径 + 邻域的邻域众数估计 κ_i，经 Elbow 截断无监督挑出罕见正常类/批次 | 高 | 零训练纯几何计算；依赖全局嵌入对类/风格的可分性（Sec. 7），可迁移至参数化抗噪加权 |
+| M048 | Noise-Denoised Head + Protected Tail Dual-Path Coreset Bank（去噪头类 + 保护尾类双路径记忆库） | P020 | 全量 Patch 特征 P + 长尾子集 S_tail -> 抗噪且均衡记忆库 | 对高频头类做 LOF 离群清洗，同时绕过清洗保护 S_tail 独立核心集并取并集，破解降噪即杀尾 | 高 | 假设长尾类以正常为主；高噪声下偶有严重缺陷误入 S_tail 需二次置信审核 |
 
 ---
 
@@ -83,3 +87,5 @@
 | M027 | Adaptive Anomaly Mask Unchanged-Region Guidance（自适应遗漏缺陷掩膜引导 AAM） | P011 | 正常图 x^n + 中间生成图 x_t^gen + 掩膜 m^gen -> 遗漏子掩膜 m_t^aam 与 L_AAM | 像素差分定位掩膜内尚未变化的小/窄漏生区并追加对齐梯度（Table 6 P-AUC +0.8） | 中 | 仅去噪前 3/5 步开启防伪影；思想可迁入合成损失中强化弱响应细裂纹区域 |
 | M031 | Cross-Image Top-X% Support Rarity Scorer（跨图独立支持度 Top-X% 稀有度评分） | P013 | 查询 Patch 特征 + 逐图分桶参考库 {F_i} -> 稀有度异常分 ∈ (0,1) | 对每张独立参考图取最大余弦相似度得向量 s_m，取 Top-X%（30%）均值并取反衡量跨图共支持度 | 高 | 纯矩阵运算可直接接入 DINOv2 缓存；罕见正常批次若用全局 X% 易误伤，宜先按风格分桶 |
 | M035 | Grid-Codebook KL Semantic-Aligned Reference Matcher（网格码本 KL 语义对齐参考检索） | P014 | 待测图 I + 正常参考库 {I_i} -> Top-K 对齐参考图索引 | ResNet-18 一层特征分 5×5 网格聚 5 类建直方图，用块内最大 KL 散度均值检索对齐参考 | 高 | 仅约 0.1 GFLOPs，正常直方图可离线缓存；在形态变异大的工业图上缓解 8-shot 随机参考敏感 |
+| M045 | Affine-Invariant Bidirectional Template Mutual Matching（仿射不变双向模板互匹配 ATMM） | P019 | 多层查询特征 + 模板库 + 局部窗 n×m -> 前/反向及融合异常图 | 在局部 Patch 窗内执行 Q→T（结构/仿射）与 T→Q（缺件/逻辑）逐点双向最小余弦距离融合 | 高 | 免训练且支持热更新；原生 ViT 特征下 PRO 偏低（Table 12 仅 88.7%），需配高清上采样 |
+| M049 | Class-Token Balanced Global Prototype Retrieval（类 Token 置信平衡全局原型检索 ICTR） | P021 | 查询 ([CLS], Patch) + 参考库 ([CLS], Patch) -> 平衡权重、原型与双残差异常分 | 按参考与查询相似度减去参考间最小余弦偏置赋权，再稀疏融合原型与 1-NN 双残差打分 | 高 | 完全免训练、可直接接入 DINOv2 缓存；硬阈值 λ 跨域敏感（0.64 vs 0.72），宜替为 M039 |
