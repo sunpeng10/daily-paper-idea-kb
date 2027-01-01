@@ -1,11 +1,11 @@
 window.__DAILY_IDEA_DATA__ = {
-  "generatedAt": "2027-01-01T06:02:01.431Z",
+  "generatedAt": "2027-01-01T06:25:08.122Z",
   "stats": {
-    "paperCount": 21,
-    "moduleCount": 50,
-    "reportCount": 7,
-    "ideaCount": 25,
-    "crossDayIdeaCount": 21,
+    "paperCount": 24,
+    "moduleCount": 57,
+    "reportCount": 8,
+    "ideaCount": 30,
+    "crossDayIdeaCount": 26,
     "starredCount": 3,
     "runningCount": 1,
     "validatedCount": 0
@@ -786,6 +786,130 @@ window.__DAILY_IDEA_DATA__ = {
         "M050"
       ],
       "bodyMarkdown": "# P021 · ReMP-AD（检索增强的多模态提示融合少样本异常检测）\n\n> **一句话定位（TL;DR）**：针对少样本异常检测将所有正常参考图“等权对待”、忽略类内背景/光照/摆放差异，且仅在图像级粗糙融合视觉与语言先验的痛点 → 提出免训练 **ICTR（`[CLS]` 置信平衡 CTB + 全局原型检索 GPR）** 与轻量 **VLPF（图内视觉显著先验加权门控编码器 + 连通区域池化）** → 4-shot MVTec-AD 达 `96.8 / 96.6 / 61.1%`、VisA 达 `94.1 / 97.8 / 48.2%`（I-AUC / P-AUC / P-F1），PCB-Bank 4-shot P-F1 超 APRIL-GAN `+12.0`。\n> **信息覆盖度**：`Full PDF`（已核对 ICCV 2025 正文 10 页及 Algorithm 1、Eqs. 1–16、Tables 1–6、Figs. 1–4；官方仓库：https://github.com/cshcma/ReMP-AD.git ）。\n\n---\n\n## 1. 核心痛点与研究背景\n\n- **现有范式的本质瓶颈**：\n  - 既有少样本记忆库方法（WinCLIP+ / APRIL-GAN）无差别合并所有 $K$ 张参考图像；当参考图中某几张与待测图在姿态、光照或背景噪声上差异很大时，会显著污染最近邻匹配并产生弥散热力图（Fig. 1）。\n  - 既有 VLM 异常检测方法主要将视觉先验与语言先验停留在图像级或最终图级相加，缺少中间层视觉注意力聚焦与从 Patch 到连通区域的语境拓展。\n- **本文切入假设 / 核心洞察（Key Insight）**：\n  - **参考图应按相关性与代表性差异化赋权**：既看参考图与待测图的 `[CLS]` 相似度 $W_{cls}^i$，也减去参考图之间的最小相似度偏置 $W_{ref}^i$ 以抑制离群/噪声参考。\n  - **视觉显著性先验可直接软门控 ViT 中间特征**：图内孤立（与 Top-$m_k$ 邻居平均相似度低）的 Patch 更可能为异常，用温和权重（`1.2 / 0.8`）放大可疑区特征即可提升局部表征锐度。\n\n---\n\n## 2. 方法拆解与可复用“乐高模块”清单\n\n整体管线（CLIP `ViT-L-14-336 @ 518×518`，层 `[6, 12, 18, 24]`，单张 **RTX 4060 Ti**，仅训练轻量 MLP，Adam `lr=1e-3`, `bs=8`, 3 epochs MVTec / 15 epochs VisA）：\n1. **ICTR = CTB + GPR（Sec. 3.3，Algorithm 1，Eqs. 2–6，完全免训练）**：\n   - **CTB**：计算待测图与各参考图 `[CLS]` 相似度 $W_{cls}^i=\\langle F_{cls}, B_{cls}^i\\rangle$ 及各参考图对其他参考的最小余弦 $W_{ref}^i$，得图像级权重 $\\hat{W}_{cls}^i=\\|1+W_{cls}^i-W_{ref}^i\\|_2^2$；\n   - **GPR**：结合 Patch 相似度矩阵 $W_{patch}$ 与 $\\hat{W}_{cls}$ 得层级权重 $W_{pro}$，经硬阈值 $\\lambda$ 过滤稀疏化（`0.64` MVTec / `0.72` VisA，Eq. 4）后加权融合出原型 $F_{pro}$（Eq. 5），输出**双残差打分** $M_{mem}^i = (1-\\langle F_{patch}^i, F_{pro}^i\\rangle) + (1-\\max_j\\langle F_{patch}^i, B_{patch}^j\\rangle)$（Eq. 6）。\n2. **VLPF（Sec. 3.4，Eqs. 7–14）**：\n   - 免训练计算图内 **VPK 显著性分** $S_{vpk}^i = 1 - \\frac{1}{m_k}\\sum\\mathrm{Top}_{m_k}\\langle F_{patch}^i, F_{patch}^j\\rangle$（$m_k=100$，Eq. 7），阈值 $m_\\lambda=0.5$ 生成软权重掩膜（$w_1=1.2, w_2=0.8$）逐元素乘入编码器 `[12, 18, 24]` 层；\n   - 取视觉与语言二值掩膜交集 $M_{vlpf}=M_{vpk}\\cap M_{lpk}$ 做连通域池化，以 $m_\\alpha=0.2$ 混回 Patch 特征产图。\n\n| Module ID | 模块名称 | 输入 -> 输出接口 | 核心机制简述 | 即插即用度 | 依赖假设与额外开销 |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| M049 | Class-Token Balanced Global Prototype Retrieval（类 Token 置信平衡全局原型检索 ICTR = CTB + GPR） | `查询 ([CLS], Patch) + 参考库 ([CLS], Patch)` -> `平衡权重 Ŵ_cls、原型 F_pro 与双残差异常分` | 以 $\\|1+W_{cls}^i-W_{ref}^i\\|_2^2$ 给对齐参考图加权（免训练），再以阈值 $\\lambda$ 稀疏融合原型并结合 1-NN 双残差打分（Eq. 6）。 | 高（**完全免训练、可直接接入现有 DINOv2-S/14 `[CLS]`+Patch 缓存**） | 硬阈值 $\\lambda$ 跨数据集敏感（`0.64` vs `0.72`），**建议替换为 P016 `M039` 零阈值 Sparsemax 自适应稀疏权重**。 |\n| M050 | Intra-Image VPK Feature-Gated Encoder + Connected-Region Pooling（图内视觉先验软门控与连通域池化 VLPF） | `图内 Patch 特征 F_patch + 中间层激活` -> `重加权编码特征与区域精化特征 F'_region` | 用 Top-$m_k$ 自相似补值定位可疑区并以 `1.2/0.8` 温和门控 ViT 中间层（免训练 `VLPF*`），再与文本掩膜交集连通域池化。 | 高（Table 3 证实仅加免训练 `VLPF*` 即可插拔提升 MuSc P-F1 `+0.8%`） | **反相妙用**：在 `P015` 单图原型提取中可将 `VPK` 取反用于**屏蔽高可疑异常 Patch 防止污染正常 INP 原型**。 |\n\n> **协议备注（PDF Sec. 4.1.1）**：遵循 APRIL-GAN 设定，在 VisA 测试集上训练 MLP 以评估 MVTec-AD，并在 MVTec-AD 测试集上训练 MLP 以评估 VisA / PCB-Bank（实验设备为单张 **RTX 4060 Ti**，对单卡极其友好）。\n\n---\n\n## 3. 核心实验结果与关键消融发现\n\n- **Table 1（1/2/4-shot 主结果，I-AUC / I-F1 / P-AUC / P-F1 / PRO）**：\n  - MVTec-AD 4-shot：**`96.8±0.2 / 95.5±0.1 / 96.6±0.1 / 61.1±0.6 / 92.8±0.2`**；\n  - VisA 4-shot：**`94.1±0.2 / 89.7±0.6 / 97.8±0.0 / 48.2±1.0 / 92.9±0.1`**（I-AUC 超 PromptAD `+5.0`）；\n- **Table 2（PCB-Bank 真实电路板 4-shot）**：I `86.9 / 84.1` | P **`95.4 / 38.8 / 85.4`**（P-F1 超 APRIL-GAN `26.8` 达 **`+12.0`**）。\n- **即插即用验证（Tables 3 & 6）**：\n  - **接入 MuSc（Table 3）**：仅加免训练 `VLPF*` 即令 MVTec P-F1 `62.2→63.0`（`+0.8`）；`LP + VLPF` 令 MVTec `62.2→63.4`、VisA **`49.0→52.7`**（`+3.7`）。\n  - **接入 PromptAD（Table 6）**：`+ICTR` 在 MVTec / VisA 的 1/2/4-shot 全面提升 P-F1 与 I-AUC（如 MVTec 4-shot P-F1 `55.9→56.6`、VisA 4-shot `36.5→37.4`）。\n- **关键消融发现（Tables 4–5 & Fig. 4）**：\n  - **VisA 4-shot 消融（Table 4，P-AUC / P-F1 / I-AUC / I-F1）**：Base `96.4/39.7/91.5/87.4` → `+GPR` **`97.1/45.4/94.0/89.3`**（P-F1 `+5.7`）→ `+CTB` **`97.6/46.9/94.0/89.5`**（P-F1 `+1.5`）→ `+VLPF` **`97.8/48.0/94.1/89.9`**（P-F1 `+1.1`）。\n  - **CTB 随 shot 数收益（Table 5）**：在 2/4/8/16-shot 全面稳定增益（1-shot 下 I-AUC 轻微波动 `91.2→90.9`，但 P-AUC/P-F1/I-F1 均涨）。\n\n---\n\n## 4. 局限性与未解痛点（未来组合挂钩点）\n\n1. **GPR 硬阈值 $\\lambda$ 对数据集敏感（VisA `0.72` vs MVTec `0.64`）**：固定余弦截断在不同域/不同正常晶粒分布下需要手工重调，否则易把不相关背景混入原型或截空权重。（*潜在补强方向：直接用 **P016 `M039`** 无阈值 Sparsemax 单纯形投影替代 Eq. (4) 硬截断！*）\n2. **VPK 视觉显著性假设大面积缺陷仍相对孤立**：当重复纹理或大面积暗斑互相相似时，Top-$m_k$ 自相似补值可能失效；且 MLP 仍依赖简单手工双文本提示。（*潜在补强方向：与 **P015** `INP-Former` 原型提取互补，或接入 **P017 `M041`** 细粒度复合提示。*）\n\n---\n\n## 5. 跨论文联想线索\n\n- **与今日其他论文的连接点**：\n  - 与 **P019（HETMM）**：`P021 M049` 在**参考图级别**动态降权不相关模板，`P019 M045` 在**空间局部邻域**执行双向互匹配。\n  - 与 **P020（TailedCore）**：`M049` 可直接替换 `TailedCore` 推理期的简单 1-NN 打分。\n- **与历史知识库的联想点**：\n  - **P016（DictAS `M039`）**：无缝替换 `M049` 的硬阈值 $\\lambda$，形成 `CTB` 加权的自适应 Sparsemax 稀疏检索（极度契合用户已有 DINOv2-S/14 缓存！）。\n  - **P015（INP-Former `M036`–`M038`，用户 `running` 主线 `2026-12-29#idea-3`）**：将 `M050` 的 `VPK` 显著性先验**反相**用作单图原型提取的抗污染门控，从源头阻止明显异常 Patch 被吸入 INP。\n  - **P013（RareCLIP `M031`）** & **P002（LogSAD `M006`）**：为双残差分数叠加跨图共支持度与正常验证集 Z-Score 校准。\n  - 主动规避已被用户拒绝的 `P007 (M016)` 与 `P010 (M024)`。\n- **值得关注的相关工作 / 代码仓库**：`https://github.com/cshcma/ReMP-AD.git`；关联 APRIL-GAN（2023）、PromptAD（CVPR 2024）、MuSc（ICLR 2024）。\n"
+    },
+    {
+      "id": "P022",
+      "file": "knowledge-base/papers/P022_2027-01-01_marco.md",
+      "dateAdded": "2027-01-01",
+      "title": "MARCO: Navigating the Unseen Space of Semantic Correspondence",
+      "shortTitle": "MARCO（探索未见语义对应空间的统一高效模型）",
+      "authors": "Claudia Cuttano, Gabriele Trivigno, Carlo Masone, Stefan Roth",
+      "venueYear": "CVPR 2026 Oral (arXiv:2604.18267v1)",
+      "sourceUrl": "https://visinf.github.io/MARCO",
+      "pdfPath": "pdfs/2027.01.01/Cuttano_MARCO_Navigating_the_Unseen_Space_of_Semantic_Correspondence_CVPR_2026_paper.pdf",
+      "pdfExists": true,
+      "pdfUrl": "/pdfs/2027.01.01/Cuttano_MARCO_Navigating_the_Unseen_Space_of_Semantic_Correspondence_CVPR_2026_paper.pdf",
+      "sourceFidelity": "Full PDF",
+      "domains": [
+        "Semantic Correspondence",
+        "Dense Matching",
+        "Self-Distillation"
+      ],
+      "tags": [
+        "DINOv2",
+        "AdaptFormer",
+        "Coarse-to-Fine RBF",
+        "Delaunay Flow Anchoring",
+        "Zero-Shot Generalization"
+      ],
+      "tldr": "针对现有语义对应方法依赖 `950M` 级 DINOv2+Diffusion 双编码器且在稀疏关键点监督下严重过拟合、难以泛化到未见关键点与新类别的痛点 → 提出单骨干 `DINOv2 ViT-L/14`（`323M`）配合轻量 AdaptFormer、`×4` 亚 Patch 上采样头、**由粗到细余弦退火高斯 RBF 分布损失**与 **MNN+Delaunay 仿射流锚定稠密自蒸馏** → 全面刷新 SPair-71k / AP-10K / PF-PASCAL（SPair-71k `PCK@0.01` 达 `27.0`，`@0.10` 达 `87.2`），并在 SPair-U（`67.5`）与新建 MP-100 未见类基准上大幅领先，同时参数量缩小 **3×**、推理提速约 **10×**（`8.30 FPS`）。",
+      "moduleIds": [
+        "M007",
+        "M018",
+        "M035",
+        "M039",
+        "M045",
+        "M046",
+        "M047",
+        "M051",
+        "M052",
+        "M055"
+      ],
+      "bodyMarkdown": "# P022 · MARCO（探索未见语义对应空间的统一高效模型）\n\n> **一句话定位（TL;DR）**：针对现有语义对应方法依赖 `950M` 级 DINOv2+Diffusion 双编码器且在稀疏关键点监督下严重过拟合、难以泛化到未见关键点与新类别的痛点 → 提出单骨干 `DINOv2 ViT-L/14`（`323M`）配合轻量 AdaptFormer、`×4` 亚 Patch 上采样头、**由粗到细余弦退火高斯 RBF 分布损失**与 **MNN+Delaunay 仿射流锚定稠密自蒸馏** → 全面刷新 SPair-71k / AP-10K / PF-PASCAL（SPair-71k `PCK@0.01` 达 `27.0`，`@0.10` 达 `87.2`），并在 SPair-U（`67.5`）与新建 MP-100 未见类基准上大幅领先，同时参数量缩小 **3×**、推理提速约 **10×**（`8.30 FPS`）。\n> **信息覆盖度**：`Full PDF`（已核对 CVPR 2026 Oral / `arXiv:2604.18267v1` 正文与附录共 18 页，含 Algorithm 1、Eqs. 1–17、Tables 1–16；项目页 `https://visinf.github.io/MARCO`；官方源码 `https://github.com/visinf/MARCO`，支持 `torch.hub.load(\"visinf/MARCO\", \"marco\")`）。\n\n---\n\n## 1. 核心痛点与研究背景\n\n- **现有范式的本质瓶颈**：\n  - 既有最优语义对应模型普遍采用 DINOv2 + Stable Diffusion 双编码器（如 Geo-SC、Jamais Vu），参数量逼近 **950M**、RTX 4090 上 840p 推理仅 **0.85 FPS**。\n  - 更致命的是稀疏监督导致严重表征坍缩：每张图仅标注不到 20 个关键点，微调后模型只顾对齐已知关键点而破坏了冻结 DINOv2 原先局部一致的稠密语义流（Fig. 2b），在**未见关键点（SPair-U）**与**未见类别（MP-100）**上泛化大幅滑坡。\n  - soft-argmax + L2 坐标回归在多峰分布下不稳定，容易将预测拉向多个模态的均值，导致精细阈值定位模糊。\n- **本文切入假设 / 核心洞察（Key Insight）**：\n  - 冻结 DINOv2 特征空间虽空间连贯性有限，但已蕴含稀疏却可靠的**双向互近邻（MNN）**对应线索；以这些 MNN 与稀疏 GT 关键点共同构建 Delaunay 三角剖分并逐三角估计仿射映射，即可把不足 20 个稀疏点扩展成覆盖整件物体的**约 13k 条**高质量稠密伪对应。\n  - 对位移向量做过聚类与 BIC 自动合并后，**仅保留同时包含成对 GT 关键点的运动一致簇**，即可在不依赖 3D 模板、深度估计或类别先验的前提下滤除对称/遮挡引发的错误流。\n\n---\n\n## 2. 方法拆解与可复用“乐高模块”清单\n\n整体管线（单骨干冻结 `DINOv2 ViT-L/14`，总参数 `323M`，额外可调参数 `<5%`）：\n1. **轻量架构增强（Sec. 3.1，Eqs. 1–5）**：\n   - 在冻结 Transformer 高层插入 token 级 AdaptFormer（Eqs. 1–3，瓶颈维度 `×0.5`；*注：正文 Sec. 4 写 `last 12 transformer layers`，附录 Table 7 表格标 `Layers 15–24 (ours)` 达 `87.2 / 67.5`，两者存在轻微信噪，复现时宜核对官方仓库默认配置*）。\n   - 紧凑 `×4` 亚 Patch 上采样头：`ConvTranspose2×2(F) → GELU → DepthwiseConv3×3`（Eqs. 4–5），消除 14×14 粗网格量化瓶颈。\n2. **由粗到细高斯 RBF 分布匹配损失（Sec. 3.2，Eqs. 6–9）**：\n   - 抛弃 soft-argmax L2，计算源描述子与目标特征图的稠密余弦相似度，用交叉熵匹配中心在 GT 关键点的高斯 RBF 目标分布；带宽 $\\sigma(t)$ 随训练步数按余弦退火从 $\\sigma_{\\max}=3$ 收缩至 $\\sigma_{\\min}=1$。\n3. **基于流锚定的稠密自蒸馏（Sec. 3.3，Algorithm 1，Eqs. 10–17）**：\n   - EMA 教师（$\\beta=0.999$）在训练期计算双向互近邻 $P_{\\text{MNN}}$，与稀疏 GT 集合 $E$ 合并（可选限定在 SAM Mask 或仅用 GT 紧致框内，Table 11 证无 Mask 性能几乎不变）。\n   - 在源点集上执行 Delaunay 三角剖分，逐三角估计仿射变换组成连续分段仿射场 $D(u)=\\hat{W}(u)-u$。\n   - 对位移向量先 `k=15` 过聚类再用 **BIC 贪心合并**（免手动调 $k$，Table 10），仅保留源/目标区域 $C_n^s, C_n^t$ 均命中 GT 关键点对的簇形成 $P_{\\text{self}}$，用 L2 soft-argmax 损失自蒸馏学生。\n\n| Module ID | 模块名称 | 输入 -> 输出接口 | 核心机制简述 | 即插即用度 | 依赖假设与额外开销 |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| M051 | Coarse-to-Fine Cosine-Annealed Gaussian RBF Correspondence Loss（由粗到细余弦退火高斯 RBF 对应损失） | `源描述子 F̂_s[p_i^s] + 目标稠密特征图 F̂_t + GT 坐标 p_i^t + 训练进度 t/T` -> `标量分布匹配交叉熵损失 L_sup` | 以高斯 RBF 分布为目标执行交叉熵匹配，取代易在多峰下过平滑的 soft-argmax L2；$\\sigma(t)$ 余弦退火（`3→1`）兼顾粗语义对齐与亚 Patch 锐利定位（Eqs. 6–9）。 | 高（纯损失函数替换，不改网络推理结构） | 仅训练期使用；`10 epochs, bs=16, Adam lr=1e-4`。 |\n| M052 | MNN-Delaunay Flow Anchoring Dense Self-Distillation（MNN+Delaunay 逐三角仿射稠密流与 BIC 锚定自蒸馏） | `EMA 教师稠密特征 (F_s^T, F_t^T) + 稀疏锚点 E +（可选）前景掩膜/框` -> `稠密伪对应集 P_self (~13k/对象) + L_self` | 双向互近邻叠加稀疏锚点作 Delaunay 三角剖分与分段仿射插值生成稠密位移场，经 `k=15` 过聚类 + BIC 合并并按锚点对筛选一致运动簇自蒸馏学生（Eqs. 10–17，Algorithm 1）。 | 中（Table 5 已证实可直接外挂给 Geo-SC 等双编码器对应模型，使 SPair-U 从 `56.9` 升至 `63.4`） | 训练期需 EMA 教师与三角剖分；**无需 3D 模板或深度先验**；但核心滤噪仍依赖少量成对锚点（GT 或外部高置信伪锚点）。 |\n\n---\n\n## 3. 核心实验结果与关键消融发现\n\n- **主要实验设定**：SPair-71k（`53.4k` 训练 / `12.2k` 测试）、AP-10K（同种 I.S. / 跨种 C.S. / 跨科 C.F.）、PF-PASCAL；零样本泛化评估 SPair-U 与本文新建 **MP-100**（5 大宏域，每域采样 `2k` 图对，覆盖未见关键点与未见类别）。指标为逐图 `PCK@α`（`0.01 / 0.05 / 0.10 / 0.15`）。\n- **核心结论（Tables 1–3 & Appendix Table 12）**：\n  - **SPair-71k**（† 为训练期使用对象 Mask）：`MARCO`（无 Mask）`26.6 / 75.5 / 86.7`；`MARCO†` **`27.0 / 77.6 / 87.2`**（超 Geo-SC `21.7 / 72.8 / 83.2` 达 `+5.3 / +4.8 / +4.0`；AP-10K 预训练版达 **`28.5 / 78.3 / 87.3`**，Table 6）。\n  - **AP-10K (`@0.01 / @0.10`)**：I.S. `32.6 / 89.1`、C.S. `32.2 / 88.3`、C.F. `28.5 / 83.4`（超 Geo-SC 最高 `+10.2 @0.01`）。\n  - **PF-PASCAL (`@0.05 / @0.10 / @0.15`)**：`91.1 / 96.9 / 98.6`。\n  - **SPair-U（未见关键点，`@0.10`）**：`MARCO†` **`67.5`**（超 Jamais Vu `62.4` 达 **`+5.1`**，超 Geo-SC `56.9` 达 **`+10.6`**；无 Mask 版 `66.9`；AP-10K 预训练版 **`69.7`**）。\n  - **MP-100 泛化基准（`@0.10`，Table 2）**：未见关键点 Human face **`87.5`**、Apparel items **`55.9`**（超 Jamais Vu `+10.2`）；未见类别 Animal body **`42.3`**、Home furniture **`60.4`**（`+7.7`）、Animal face **`52.6`**（`+4.9`）。\n  - **效率对比（Table 12，单 RTX 4090 @ 840p）**：`Geo-SC / Jamais Vu` 为 `950M / 0.85 FPS`；**`MARCO` 为 `323M / 8.30 FPS`**（体积缩小 ~3×，速度提升 ~10×）。\n- **关键消融发现（Tables 4, 5, 7, 8, 9, 10, 11）**：\n  - **贡献最大组件（Table 4）**：\n    - 架构：冻结 DINOv2 (`6.3 / 53.9 / 54.9`) → `+Adapter` (`14.4 / 76.9 / 60.7`) → `+Upsampling` (**`27.0 / 87.2 / 67.5`**，仅上采样就令 `@0.01` 翻倍 `+12.6`)。\n    - 稠密自蒸馏：去除后 SPair-U 从 **`67.5` 崩塌至 `41.8`**（`-25.7`）；仅 raw flow (`49.6`)、仅 MNN (`52.5`，仍不如冻结 DINOv2)、`+Delaunay & warp` (**`64.7`**，跃升 `+12.2`)、`+GT anchor` (**`67.5`**)。\n  - **退火带宽权衡（Table 4）**：固定 $\\sigma=3$ (`19.5 / 86.8`) 失精、固定 $\\sigma=1$ (`27.8 / 81.0`) 失召且泛化跌至 `62.2`；余弦退火 (`27.0 / 87.2 / 67.5`) 兼得两者。\n  - **微调策略（Table 7）**：全量微调（Full FT）导致 SPair-U 暴跌至 `43.9`（远低于冻结基线 `54.9`），验证了保留冻结 DINOv2 语义骨架的必要性；AdaptFormer (`87.2 / 67.5`) 优于 Classical Adapter (`86.9 / 65.7`) 与 LoRA (`85.2 / 65.6`)。\n  - **外挂通用性与鲁棒性**：Table 5 将 `M052` 外挂至 Geo-SC，SPair-U `56.9 → 63.4`（`+6.5`）；Table 9 加高斯噪声 $\\sigma=5\\text{ px}$ 仍稳定（`67.1`），至 $\\sigma=10\\text{ px}$ 才退化（`65.0`）；Table 11 证不用 SAM Mask、改用 GT 关键点紧致框仅轻微波动（SPair-71k `87.2→86.7`、SPair-U `67.5→66.9`）。\n\n---\n\n## 4. 局限性与未解痛点（未来组合挂钩点）\n\n1. **仍依赖稀疏 GT 关键点作为流簇锚点（Sec. 5 原文自陈）**：虽然将标注需求压缩到了每图少量点，但 BIC 运动一致簇过滤仍需要成对 GT 关键点 $(p_i^s, p_i^t)$，无法直接利用互联网级无关键点标注图像对进行大规模自训练。（*潜在补强方向：使用同源 DINOv2-L/14 骨架的 **P024 `dino.txt` (`M055`)** 开放词表像素语义质心 + **P003 (`M007`)** 双向互惠置信构成零人工标注伪锚点。*）\n2. **强对称、无纹理与极度歧义类别仍困难（Table 15）**：如 MP-100 `table`（`23.9`，甚至略低于冻结 DINOv2 `24.0`）、`locust`（`65.8` vs Jamais Vu `71.1`）、`fly`（`66.8` vs `73.4`）和 `polar bear`（`33.1` vs `35.8`）。（*潜在补强方向：引入全局布局/逻辑结构约束或语言提示消歧对称部件。*）\n\n---\n\n## 5. 跨论文联想线索\n\n- **与今日其他论文的连接点**：\n  - 与 **P024（`dino.txt`）**：**同源 `DINOv2 ViT-L/14` 骨架天作之合！** `P024` 赋予 DINOv2-L/14 像素级语言锚定接口，可直接作为 `P022` `M052` 的零人工关键点语义伪锚点。\n  - 与 **P023（VCP）**：两者均坚持冻结主干 + 极轻量可调旁路（AdaptFormer vs CPG/CPD），且均通过“稀疏锚点 → 稠密扩散”避免破坏基础模型泛化性（底层思想可类比）。\n- **与历史知识库的联想点**：\n  - **P003（ZeroCo `M007`）**：`MARCO` 的 MNN 可直接升级为未归一化双向互惠峰值置信，提高伪锚点纯度。\n  - **P008（JAFAR `M018`）**：对比 `MARCO` 的训练式 `×4` 反卷积上采样头，`M018` 是仅 0.7M 参数、依赖原图边界且免训练的凸组合上采样器，在无标注工业微缺陷定位中可直接互补。\n  - **P019（HETMM `M045/M046`）** & **P014（ADPretrain `M035`）** & **P020（TailedCore `M047`）** & **P016（DictAS `M039`）**：利用预训练 `MARCO` 亚 Patch 特征 + Delaunay 逐三角仿射稠密流将模板非刚性对齐到柔性/多视角工业待测件，可翻转刚性模板匹配假设并治愈 `P019` Table 12 原生 ViT PRO 偏低短板。\n- **值得关注的相关工作 / 代码仓库**：`https://github.com/visinf/MARCO`（支持 `torch.hub`）；关联 Jamais Vu（NeurIPS 2025）、Geo-SC（CVPR 2024）、GECO（2025）、AdaptFormer（NeurIPS 2022）。\n"
+    },
+    {
+      "id": "P023",
+      "file": "knowledge-base/papers/P023_2027-01-01_vcp.md",
+      "dateAdded": "2027-01-01",
+      "title": "Visual Consensus Prompting for Co-Salient Object Detection",
+      "shortTitle": "VCP（面向协同显著性检测的视觉共识提示微调）",
+      "authors": "Jie Wang, Nana Yu, Zihao Zhang, Yahong Han",
+      "venueYear": "CVPR 2025",
+      "sourceUrl": "https://github.com/WJ-CV/VCP",
+      "pdfPath": "pdfs/2027.01.01/Wang_VCP_Visual_Consensus_Prompting_for_Co-Salient_Object_Detection_CVPR_2025_paper.pdf",
+      "pdfExists": true,
+      "pdfUrl": "/pdfs/2027.01.01/Wang_VCP_Visual_Consensus_Prompting_for_Co-Salient_Object_Detection_CVPR_2025_paper.pdf",
+      "sourceFidelity": "Full PDF",
+      "domains": [
+        "Co-Salient Object Detection",
+        "Visual Prompt Tuning",
+        "Frequency-Aware Segmentation"
+      ],
+      "tags": [
+        "Visual Consensus Prompt",
+        "SegFormer",
+        "FFT Handcrafted Prompt",
+        "Parameter-Efficient Tuning",
+        "CVPR 2025"
+      ],
+      "tldr": "针对传统 CoSOD 三阶段管线“共识无法及时回传指导编码阶段”且全量微调（18M–393M）开销大并损伤预训练知识的痛点 → 提出冻结基础模型并仅用 **`4.94M` 可调参数（`19.02 MB`）** 构建 **CPG（原型残差显著估计 + Top-$k$ 组内共识提示生成）** 与 **CPD（共识调制 FFT 高频手工提示 + 自适应 MLP 分发注入冻结编码层）** → 全面超越 13 个主流全量微调模型，在最难的 CoCA 数据集上 $S_m$ 提升 **`+5.6%`**（`0.819`）、$F_m$ 提升 **`+6.8%`**（`0.708`），且单卡 RTX 3090 达 **`65.3 FPS`**。",
+      "moduleIds": [
+        "M001",
+        "M006",
+        "M009",
+        "M010",
+        "M012",
+        "M031",
+        "M036",
+        "M037",
+        "M038",
+        "M050",
+        "M053",
+        "M054",
+        "M055"
+      ],
+      "bodyMarkdown": "# P023 · VCP（面向协同显著性检测的视觉共识提示微调）\n\n> **一句话定位（TL;DR）**：针对传统 CoSOD 三阶段管线“共识无法及时回传指导编码阶段”且全量微调（18M–393M）开销大并损伤预训练知识的痛点 → 提出冻结基础模型并仅用 **`4.94M` 可调参数（`19.02 MB`）** 构建 **CPG（原型残差显著估计 + Top-$k$ 组内共识提示生成）** 与 **CPD（共识调制 FFT 高频手工提示 + 自适应 MLP 分发注入冻结编码层）** → 全面超越 13 个主流全量微调模型，在最难的 CoCA 数据集上 $S_m$ 提升 **`+5.6%`**（`0.819`）、$F_m$ 提升 **`+6.8%`**（`0.708`），且单卡 RTX 3090 达 **`65.3 FPS`**。\n> **信息覆盖度**：`Full PDF`（已核对 CVPR 2025 Open Access 正文 10 页，含 Eqs. 1–12、Tables 1–4、Figs. 1–5；官方代码：`https://github.com/WJ-CV/VCP`）。\n\n---\n\n## 1. 核心痛点与研究背景\n\n- **现有范式的本质瓶颈**：\n  - 既有 CoSOD 普遍沿用“编码 → 共识提取与分发 → 预测”三阶段架构，虽然共识来自编码特征，但**提取出的共识无法在编码过程中及时反馈指导特征提取**。\n  - 普遍采用全量微调（可调参数高达 `18.4M`–`393.21M`），不仅计算存储昂贵，而且受限的 CoSOD 数据规模会破坏预训练基础模型原有的通用知识表征。\n  - 已有单图视觉提示微调方法（VPT、AdaptFormer、EVP）只关注单图前景或低层手工特征，无法建模跨图像组内的共同显著性并抑制非共同干扰目标。\n- **本文切入假设 / 核心洞察（Key Insight）**：\n  - 若把 CoSOD 的核心表征（组内共识提取与分发）直接嵌入视觉提示（Prompts），就能用**极少量可调参数**完美统一“参数高效提示微调”与“编码-共识即时双向交互”这两大目标。\n  - 单个图像的 FFT 高频手工特征能增强边缘与微小目标响应，但缺乏组内相关性；**用组内共识提示 $P_{Co}$ 同时调制语义嵌入提示 $P_{Em}$ 与 FFT 高频提示 $P_{Hand}$**，即可过滤无关背景高频干扰并放大目标高频边界。\n\n---\n\n## 2. 方法拆解与可复用“乐高模块”清单\n\n整体管线（默认冻结 ImageNet 预训练 `SegFormer` 四阶段骨架，输入 `288×288`，单张 RTX 3090）：\n1. **CPG 共识提示生成器（Sec. 3.2，Eqs. 1–8）**：\n   - 经降维线性层（缩减比 $r=4$）得到嵌入提示 $P_{Em}\\in\\mathbb{R}^{N\\times L_s\\times C_r}$。\n   - 无需外部大规模 SOD 数据集预训练：预定义 $j$ 个可学习显著性种子 $S_{\\text{seed}}\\in\\mathbb{R}^{j\\times C_r}$，通过 L2 归一化、卷积与 Softmax 得到软分配概率 $S_{\\text{soft}}$（Eq. 1），计算特征与种子的加权残差求和更新原型 $S_{\\text{seed}}^{\\text{update}}$（Eqs. 2–3），并拼接 $P_{Em}$ 预测 4 阶段显著估计图 $\\{M_s\\}_{s=1}^4$（Eq. 4）。\n   - 利用 $\\{M_s\\}$ 过滤前景特征池化得到全局参考，按点积相关度选出组内 **Top-$k$ 代表性共识种子** $Co_{\\text{seed}}^{\\text{rep}}$（Eqs. 5–6），作为动态卷积核作用回原特征并乘以空间注意力 $S_{\\text{att}}$ 输出共识提示 $P_{Co}$（Eqs. 7–8）。\n2. **CPD 共识提示分发器（Sec. 3.3，Eqs. 9–10）**：\n   - 从输入图经 FFT 与多阶段重叠分块嵌入提取高频手工提示 $P_{Hand}$。\n   - 通道拼接共识调制后的双提示：$P_{\\text{Visual}}^{Co} = [P_{Em}+P_{Co},\\; P_{Hand}+P_{Co}]$（Eq. 9）。\n   - 使用 **Adaptive MLP**（同一阶段内每层独享 $\\text{MLP}_S^n$、阶段内共享 $\\text{MLP}_{\\text{up}}$，Eq. 10）将视觉共识提示自适应分发注入冻结 Transformer 各深度层。\n3. **精简预测头与目标函数（Sec. 3.4，Eq. 11）**：\n   - 替换原 SegFormer 高参数解码器（`3.15M`），设计 ASPP + FPN-like + 线性分类器精简头（`1.49M`）。\n   - 总损失：$\\mathcal{L} = \\alpha\\mathcal{L}_w(M, GT) + \\beta\\sum_{s=1}^4\\mathcal{L}_w(M_s, GT) + \\lambda\\mathcal{L}_{ce}(V_{cla}, V_{lab})$（$\\mathcal{L}_w$ 为 BCE+IoU，$\\alpha=10,\\beta=2,\\lambda=0.1$）。\n\n| Module ID | 模块名称 | 输入 -> 输出接口 | 核心机制简述 | 即插即用度 | 依赖假设与额外开销 |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| M053 | Prototype-Residual Consensus Prompt Generator（原型残差显著性与 Top-k 组内共识提示生成器 CPG） | `冻结编码器多尺度特征 E_s + 可学习显著种子 S_seed` -> `4 阶段显著图 M_s + 组内共识提示 P_Co` | 通过软分配原型残差聚类生成免外部 SOD 监督的显著图，再筛选组内 Top-$k$ 代表性共识种子作动态卷积核映射回特征并叠加空间注意力（Eqs. 1–8）。 | 高（可剥离 SegFormer 迁入 DINOv2 或免训练特征缓存做“组内正常共识种子”） | 强假设输入组内图像共享同一目标/正常背景分布；混入大量相同异常时会污染 Top-$k$ 共识种子。 |\n| M054 | Consensus-Modulated FFT Visual Prompt Disperser（共识调制 FFT 高频视觉提示分发器 CPD） | `嵌入提示 P_Em + FFT 高频提示 P_Hand + 共识提示 P_Co` -> `分层视觉共识提示 P_S^n` | 将 $P_{Co}$ 同时加性注入 $P_{Em}$ 与 FFT 高频特征并拼接（Eq. 9），再以“层独享 $\\text{MLP}_S^n$ + 阶段共享 $\\text{MLP}_{\\text{up}}$”早注冻结编码层（Eq. 10）。 | 高（总额外参数极低，全套 VCP 仅 `4.94M / 19.02 MB`，`r=8` 版仅 `3.34M`） | FFT 支路计算开销极小；但在纹理密集场景（如多晶硅晶粒）中高频能量不等于异常，必须与组共识或正常库交叉约束。 |\n\n> **工程训练与推理细节（Sec. 4.2）**：单张 **RTX 3090**，PyTorch，AdamW（初始 `lr=5e-4`，余弦衰减），输入 `288×288`。每批随机从 3 个组各取 $N=\\min(N_g(A),N_g(B),N_g(C),16)$ 张图；`D+C` 训练 `100 epochs`（`lr→1e-4`）耗时约 **9 小时**，`D+S` 训练 `200 epochs`（`lr→1e-5`）；推理速度 **`65.3 FPS`**。\n\n---\n\n## 3. 核心实验结果与关键消融发现\n\n- **主要实验设定**：基准 CoCA、CoSOD3k、CoSal2015；训练集 DUT-class（D）、COCO-9k（C）、COCO-SEG（S）；6 项指标（$S_m, E_m^{\\max}, F_m^{\\max}, \\text{MAE}, E_m, F_m$）。\n- **核心结论（Table 1，对比 13 个 SOTA）**：\n  - **CoCA（最难基准）**：`OURS II (D+S)` 达 $S_m$ **`0.819`**（超 CONDA `+5.6%`）、$F_m^{\\max}$ **`0.752`**（`+6.7%`）、$F_m$ **`0.708`**（`+6.8%`）、MAE **`0.054`**（`-2.7%`）；`OURS I (D+C)` 为 `0.774 / 0.680 / 0.660 / 0.069`。\n  - **CoSOD3k**：`OURS II` 达 $S_m$ **`0.895`**（`+3.0%`）、$F_m^{\\max}$ **`0.893`**（`+3.4%`）、MAE **`0.043`**。\n  - **CoSal2015**：`OURS II` 达 $S_m$ **`0.927`**（`+2.7%`）、$F_m^{\\max}$ **`0.941`**（`+3.3%`）、MAE **`0.030`**。\n  - **参数效率**：仅 **`4.94M`（`19 MB`）**，对比全量微调的 CADC++（`393.21M`）、SCED（`156.7M / 1750 MB`）、CONDA（`24.1M / 139.5 MB`）缩减 5×–80×。\n- **关键消融发现（Tables 2–4，均在 D+C 上完成）**：\n  - **主模块累加（Table 2，CoCA $S_m / F_m^{\\max} / \\text{MAE}$）**：\n    - `BL`（冻结骨干+轻量解码）：`0.635 / 0.470 / 0.138`（`0.14M`）\n    - `+PH`：`0.659 / 0.498 / 0.125`（`1.49M`）\n    - `+P_Hand`（FFT，等价 EVP）：`0.704 / 0.561 / 0.111`（`2.04M`）\n    - **`+P_Co`（CPG 核心跃升）**：**`0.763 / 0.662 / 0.073`**（`4.59M`）\n    - `Addition`（相加融合）：`0.755 / 0.646 / 0.080`\n    - **`Concatenation`（拼接融合，最优）**：**`0.774 / 0.680 / 0.069`**（`4.94M`）\n  - **CPD 与辅助损失（Table 3，CoCA $S_m / F_m^{\\max}$）**：去多阶段显著监督 $\\mathcal{L}_w(M_s, GT)$ 暴跌至 `0.742 / 0.634`；换回原 SegFormer Head（参数反降但效果变差）跌至 `0.747 / 0.656`；Share MLP (`0.768`) 与 Unshare MLP (`0.763`, `5.78M`) 均不如 **Adaptive MLP (`0.774`, `4.94M`)**。\n  - **提示范式横评（Table 4，CoCA $S_m$）**：`Full-tuning`（`65.79M`）仅 `0.740`，`AdaptFormer` `0.695`，`VPT-Deep` `0.700`，`EVP` `0.704`，**`VCP (r=4)` `0.774`**（`r=8` 仅 `3.34M` 仍达 **`0.769`**）。\n\n---\n\n## 4. 局限性与未解痛点（未来组合挂钩点）\n\n1. **强依赖推理期整组同类别相关图像输入**：VCP 的 Top-$k$ 共识种子从当前输入组内抽取，在单图推理（如单张待测异常图）或组内混入严重非共显著干扰时，需要外部锚点或改用“正常参考库”充当共识组。（*潜在补强方向：在异常检测中可将正常参考特征库视作“共识组”，或结合 **P015 `M036`** 单图内在正常原型 + **P021 `M050`** 反相 VPK 抗污染门控。*）\n2. **默认依赖 ImageNet 预训练 SegFormer 而非更强自监督 VFM**：未验证在 DINOv2 / `dino.txt` 特征空间上的提示迁移效果，且训练期仍需像素级 CoSOD 标签监督 $\\{M_s\\}$。（*潜在补强方向：迁入冻结 `DINOv2-R` 编码器，配合 **P001/P015** 重建式无监督异常检测目标或 **P024 `M055`** 开放词表像素提示。*）\n\n---\n\n## 5. 跨论文联想线索\n\n- **与今日其他论文的连接点**：\n  - 与 **P022（MARCO）**：均验证了“冻结强骨干 + 极轻量可调旁路（`<5%` 参数）”全面优于全量微调（VCP Table 4 `0.774` vs Full-tuning `0.740`；MARCO Table 7 `67.5` vs Full FT `43.9`）。\n  - 与 **P024（`dino.txt`）**：`P023` 的 `M054`（FFT 高频手工特征 + 共识调制）可补充 ViT Patch 缺失的高频边缘信息；而 `P024` 的像素级语言对齐可帮 `P023` 突破类别组输入依赖。\n- **与历史知识库的联想点**：\n  - **P013（RareCLIP `M031`）+ P015（INP-Former `M036`）+ P002（LogSAD `M006`）**：直接呼应用户 `★` 收藏方向 `2026-12-29#idea-1`（DualRef-RareINP），以“高 FFT 局部高频能量 + 低组内正常共识”构建细裂纹保护锁，防止双参照抑噪误伤真实微裂纹。\n  - **P001（Dinomaly `M001`）+ P015（INP-Former `M036/M037/M038`）+ P021（ReMP-AD `M050`）**：升级用户 `running` 活跃主线 `2026-12-29#idea-3`（INP-SoftDinomaly），将正常共识与高频提示早注冻结编码器，打通编码-共识双向交互。\n  - **P004（UnionCut `M009/M010`）+ P005（DSS `M012`）**：可为 S3OD 候选纠错补充 FFT 高频边界证据。\n- **值得关注的相关工作 / 代码仓库**：`https://github.com/WJ-CV/VCP`；关联 EVP（CVPR 2023）、VPT（ECCV 2022）、CONDA（ECCV 2024）、SCED（ACMMM 2023）。\n"
+    },
+    {
+      "id": "P024",
+      "file": "knowledge-base/papers/P024_2027-01-01_dino-txt.md",
+      "dateAdded": "2027-01-01",
+      "title": "DINOv2 Meets Text: A Unified Framework for Image- and Pixel-Level Vision-Language Alignment",
+      "shortTitle": "`dino.txt`（DINOv2 融合文本：图像与像素级统一图文对齐框架）",
+      "authors": "Cijo Jose, Théo Moutakanni, Dahyun Kang, Federico Baldassarre, Timothée Darcet, Hu Xu, Daniel Li, Marc Szafraniec, Michael Ramamonjisoa, Maxime Oquab, Oriane Siméoni, Huy V. Vo, Patrick Labatut, Piotr Bojanowski",
+      "venueYear": "CVPR 2025 (arXiv:2412.16334v1)",
+      "sourceUrl": "https://github.com/facebookresearch/dinov2",
+      "pdfPath": "pdfs/2027.01.01/Jose_DINOv2_Meets_Text_CVPR_2025_paper.pdf",
+      "pdfExists": true,
+      "pdfUrl": "/pdfs/2027.01.01/Jose_DINOv2_Meets_Text_CVPR_2025_paper.pdf",
+      "sourceFidelity": "Full PDF",
+      "domains": [
+        "Vision-Language Alignment",
+        "Open-Vocabulary Segmentation",
+        "Self-Supervised Foundation Models"
+      ],
+      "tags": [
+        "DINOv2",
+        "LiT",
+        "dino.txt",
+        "Dual-Modality Curation",
+        "Dense Alignment"
+      ],
+      "tldr": "针对 DINOv2 等自监督视觉基础模型擅长密集定位却缺乏语言接口、而标准 LiT（冻结视觉只对齐 `[CLS]`）会严重破坏密集分割（ADE20K 仅 `8.3 mIoU`）与检索的痛点 → 提出在冻结 `DINOv2 ViT-L/14` 上叠加 **2 层可训练 Vision Blocks $\\psi$**、拼接 **`[CLS; avg-patch]` 双粒度向量（$2D$ 维）** 对齐从零训练的文本编码器，并结合 **文本频次 ∩ 3 级图像聚类双模态数据筛选** → 仅用 **`19h / 128×A100`（2432 GPU·h）** 即在 ImageNet-1K 达 `81.4%`（`336px`: `81.6%`），免 MaskCLIP 改造的开放词表分割全面碾压 OpenCLIP 与 SigLIP（ADE20K `20.6` vs `5.9/9.1`，HR 滑窗达 **`25.1`**、Cityscapes **`41.0`**）。",
+      "moduleIds": [
+        "M004",
+        "M007",
+        "M018",
+        "M020",
+        "M021",
+        "M041",
+        "M043",
+        "M052",
+        "M055",
+        "M056",
+        "M057"
+      ],
+      "bodyMarkdown": "# P024 · `dino.txt`（DINOv2 融合文本：图像与像素级统一图文对齐框架）\n\n> **一句话定位（TL;DR）**：针对 DINOv2 等自监督视觉基础模型擅长密集定位却缺乏语言接口、而标准 LiT（冻结视觉只对齐 `[CLS]`）会严重破坏密集分割（ADE20K 仅 `8.3 mIoU`）与检索的痛点 → 提出在冻结 `DINOv2 ViT-L/14` 上叠加 **2 层可训练 Vision Blocks $\\psi$**、拼接 **`[CLS; avg-patch]` 双粒度向量（$2D$ 维）** 对齐从零训练的文本编码器，并结合 **文本频次 ∩ 3 级图像聚类双模态数据筛选** → 仅用 **`19h / 128×A100`（2432 GPU·h）** 即在 ImageNet-1K 达 `81.4%`（`336px`: `81.6%`），免 MaskCLIP 改造的开放词表分割全面碾压 OpenCLIP 与 SigLIP（ADE20K `20.6` vs `5.9/9.1`，HR 滑窗达 **`25.1`**、Cityscapes **`41.0`**）。\n> **信息覆盖度**：`Full PDF`（已核对 CVPR 2025 / `arXiv:2412.16334v1` 正文与附录共 16 页，含 Eqs. 1–2、Tables 1–10、Figs. 1–6；官方集成仓库 `https://github.com/facebookresearch/dinov2`，支持 `torch.hub.load('facebookresearch/dinov2', 'dinov2_vitl14_reg4_dinotxt_tet1280d20h24l')`）。\n\n---\n\n## 1. 核心痛点与研究背景\n\n- **现有范式的本质瓶颈**：\n  - 以 DINOv2 为代表的自监督视觉模型具备卓越的像素级几何与语义一致性，但没有自然语言接口；反之 CLIP / SigLIP 虽有图文对齐能力，却因全局对比目标在密集开放词表分割上定位模糊（OpenCLIP L/16 ADE20K 仅 `5.9 mIoU`）。\n  - 直接套用传统 LiT（冻结视觉主干、仅训练文本编码器对齐 `[CLS]`）会导致密集语义分割崩塌（`ADE20K 8.3 mIoU`，Table 2），同时检索表现明显逊色于端到端 CLIP（COCO R@1 `30.2` vs `38.0`，Table 1）。\n- **本文切入假设 / 核心洞察（Key Insight）**：\n  - **在单一无像素监督对比目标中显式拼接全局与局部表征**（$g=[c';\\; \\mathrm{avg}(f'_1,\\dots,f'_N)]\\in\\mathbb{R}^{2D}$），并在冻结骨干顶部保留 **2 层可训练 Vision Blocks $\\psi$** 桥接 SSL 视觉与图文域偏移，无需任何分割标注或 MaskCLIP 式修改即可同时推高分类、检索与像素分割三项指标。\n  - **双模态数据平衡缺一不可**：仅按 MetaCLIP 文本词频筛选会遗漏视觉长尾，仅按图像聚类筛选会倾斜文本分布；取两者交集能以更少配对（`650M/epoch`）显著胜过单模态。\n\n---\n\n## 2. 方法拆解与可复用“乐高模块”清单\n\n整体架构与推理链路（Sec. 3.1–3.3，Eqs. 1–2）：\n1. **冻结视觉主干 + 2 层可训练 Vision Blocks $\\psi$（Eq. 1）**：使用 `DINOv2 ViT-L/14`（推理/对齐时丢弃 register tokens），在其输出上接 2 层可训练 Transformer 块 $\\psi([c, f_1,\\dots,f_N])=[c', f'_1,\\dots,f'_N]$，保持维度 $D$。\n2. **双粒度拼接池化表征（Eq. 2）**：$g = [c';\\; \\sigma([f'_1,\\dots,f'_N])] \\in \\mathbb{R}^{2D}$（实验证 $\\sigma=\\mathrm{avg}$ 最优），与从零训练的文本编码器（宽 `768→1280`，输出 `2D` 维）做对称 InfoNCE 对比对齐。\n3. **免改造稠密分割推理（Sec. 3.3）**：直接取每个 Patch 输出 $f'_p\\in\\mathbb{R}^D$ 与文本向量 $T_q\\in\\mathbb{R}^{2D}$ 的**后半段**（对应 `avg-patch`）做点乘与 argmax——**完全不需要 MaskCLIP `[value]` 改造**（Appendix Table 8 证实纯 `[patch]` 最优）。\n4. **双模态数据筛选（Sec. 3.2）**：在 `LVTD-2.3B` 上取 MetaCLIP 文本频次平衡（`900M/epoch`）与 Vo et al. 3 级层级 k-means 视觉聚类平衡（`20M / 800K / 80K` 中心，`1.5B/epoch`）之**交集**，每轮得到 `650M` 高质量图文对。\n5. **高分辨率非矩形滑窗推理（Sec. 4.2）**：约 `800` 个多尺度/非矩形畸变裁剪（占图面积 `1% / 10% / 100%`，每像素平均被访问 `40` 次，**单 A100 耗时约 `10 s/图`**），再用 `k=32` k-means 聚合并对聚类中心做零样本分类以平滑噪声。\n\n| Module ID | 模块名称 | 输入 -> 输出接口 | 核心机制简述 | 即插即用度 | 依赖假设与额外开销 |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| M055 | Frozen DINOv2 + 2 Vision Blocks + `[CLS; avg-patch]` Alignment（冻结 DINOv2 双块适配与全局局部拼接对齐 `dino.txt`） | `图像 I + 开放文本提示词集 Q` -> `全局向量 g∈R^{2D} + 稠密补丁向量 f'_p∈R^D + 文本向量 T_q∈R^{2D}` | 冻结 DINOv2 顶加 2 层可训练块 $\\psi$，以 `[CLS; avg-patch]` 拼接对齐文本；稠密推理仅取补丁特征与文本向量后半段点乘（Eqs. 1–2），无需 MaskCLIP。 | 高（官方已集成 `torch.hub`，可直接零训练推理） | 公开权重绑定 **`ViT-L/14`**（与现有 `S/14` 缓存不互通）；冻结视觉主干略微压低文本编码器质量（MTEB 低 CLIP `-4.2%`）。 |\n| M056 | Dual-Modality Text-Frequency ∩ Hierarchical-Image-Cluster Curation（文本频次×层级视觉聚类双模态数据筛选） | `大规模原始图文对池 LVTD-2.3B` -> `均衡高信息图文子集 (650M/epoch)` | 对 MetaCLIP 文本平衡集（`900M`）与 3 级层级 k-means 图像平衡集（`1.5B`）取交集，同时消除语义与视觉分布长尾偏差（Table 4）。 | 中（离线数据管线设计原则，可直接迁入工业图文/合成样本池构建） | 全量运行需大规模聚类算力；思想可轻量化迁入小规模正常库或合成数据平衡采样。 |\n| M057 | Non-Rectangular Multi-Scale Sliding-Window + K-Means Segmentation Smoothing（非矩形多尺度滑窗与 K-Means 语义平滑推理） | `高分辨率原图 I + 冻结 dino.txt 模型 + 类别文本` -> `高分辨率密集分割图` | ~`800` 次非矩形多尺度裁剪（`1%/10%/100%` 面积，40 visits/px）聚合特征后再以 `k=32` k-means 聚类中心零样本打标（Sec. 4.2）。 | 高（免训练后处理推理协议） | **单张 A100 耗时约 `10 s/图`**，极慢且不适于工业在线检测；在追求速度时应替换为 **P008 `M018` JAFAR**（~16ms）。 |\n\n---\n\n## 3. 核心实验结果与关键消融发现\n\n- **训练算力对比（Appendix Table 7）**：`dino.txt` 仅见 `3.2B` 样本（`50K iters, bs=65K`），**`128×A100` 19h = `2,432 GPU·h`**（`336px` 版为 `4,096 GPU·h`）；对照 CLIP `73,728 V100·h`、OpenCLIP `50,800 A100·h`、MetaCLIP `92,160 V100·h`（DINOv2 ViT-g 预训练 `22,000` + ViT-L 蒸馏 `8,000 A100·h` 可由众多下游任务均摊）。\n- **主性能（Table 5，分类/检索，ViT-L/14 `224 / 336`）**：\n  - IN1K **`81.4 / 81.6`**、IN-v2 **`75.7 / 75.9`**、IN-A **`80.0 / 83.2`**、ObjNet **`72.4 / 74.5`**、iNat21 `18.8 / 19.4`、PL205 `61.2 / 61.2`、COCO R@1 `45.4 / 44.9`、Flickr R@1 `77.1 / 77.6`。\n- **开放词表语义分割（Table 6，mIoU）**：\n  - `OpenCLIP ViT-L/16`：`ADE 5.9 / City 9.8 / VOC 30.0 / Stuff 8.3 / C59 13.1`；\n  - `SigLIP ViT-L/14`：`ADE 9.1 / City 18.3 / VOC 30.3 / Stuff 9.5 / C59 13.7`；\n  - **`dino.txt`（单尺度免改）**：`ADE 20.6 / City 32.1 / VOC 62.1 / Stuff 20.9 / C59 30.9`；\n  - **`HR(dino.txt)`（`M057` 滑窗）**：**`ADE 25.1 / City 41.0 / VOC 67.6 / Stuff 24.1 / C59 36.7`**。\n- **关键消融发现（Tables 2–4 & Appendix Tables 8–9）**：\n  - **池化拼接（Table 2，IN1K / COCO / ADE）**：`[CLS]` `78.8 / 30.2 / 8.3`；`[avg]` `74.7 / 32.7 / 13.3`；**`[CLS avg]` `79.2 / 34.7 / 18.2`**（三任务同时跃升）。Appendix Table 9 排除维度因素：将 `[CLS]` 强行投影到 `2048` 维仅得 `78.8 / 30.9`。\n  - **Vision Blocks $\\psi$（Table 3）**：0 块 `COCO 35.1 / ADE 18.2` → 1 块 `40.8 / 20.5` → **2 块 `42.1 / 20.4`**（大幅弥合视觉-图文域差异）。\n  - **双模态数据筛选（Table 4，IN1K / COCO / ADE）**：None `80.3 / 42.9 / 20.0` → Text only `80.8 / 43.9 / 20.5` → Image only `80.9 / 43.7 / 20.4` → **Both `81.4 / 45.4 / 20.6`**。\n  - **稠密推理向量选择（Appendix Table 8，ADE / Cityscapes）**：MaskCLIP `[value]` `7.0 / 11.7`、`[CLS patch]` `19.9 / 26.2`、`[value patch]` `20.0 / 29.0`、**纯 `[patch]` `20.6 / 32.1`**（拼接 `[CLS]` 反而受显著全局概念污染）。\n\n---\n\n## 4. 局限性与未解痛点（未来组合挂钩点）\n\n1. **上下文语义溢出与边界模糊（Sec. 4.5）**：在 ADE20K 上原始 `dino.txt` 仅 `20.6 mIoU`，而使用 Oracle GT 掩膜聚合时的理论上限高达 **`38.9 mIoU`**；差距源于上下文溢出（如把“shower”标签泄漏到“wall”上）与重叠物体；另外数据集类名称过于宽泛或歧义（如 `building`/`throne`），手工优化词表（Appendix Table 10）可额外带来 **`+2.1 mIoU`**。（*潜在补强方向：外挂 **P009 `M020/M021`** 作用域掩膜切断跨区溢出，并用 **P002 `M004`** 思维匹配规则生成更精准的描述性提示词。*）\n2. **800-crop HR 滑窗推理极慢（`~10 s/图`，A100）**：完全无法用于实时质检或批量工业筛查。（*潜在补强方向：用 **P008 `M018` JAFAR** 0.7M 参数凸组合特征上采样器替代滑窗，提速 >500×。*）\n3. **冻结视觉骨干拖累文本编码器质量（Sec. 4.5）**：在 MTEB 文本基准上 `dino.txt` 文本编码器平均落后 CLIP **`-4.2%`**（移除 2 层 Vision Blocks 后再跌 **`-3.2%`**），这也解释了为何图像-文本检索仍落后于端到端 SigLIP（COCO `45.4` vs `52.7`）。\n\n---\n\n## 5. 跨论文联想线索\n\n- **与今日其他论文的连接点**：\n  - 与 **P022（MARCO）**：共享 **`DINOv2 ViT-L/14`** 骨架，`P024` 像素级开放词表语义质心可替代 `P022` `M052` 对人工 GT 关键点的依赖，推进无标注大规模语义对应学习。\n  - 与 **P023（VCP）**：`P024` 提供的开放词表语义聚焦可帮助 `P023` 摆脱“必须输入同类别多图组”的推理前提。\n- **与历史知识库的联想点**：\n  - **P008（JAFAR `M018`）+ P009（CorrCLIP `M020/M021`）+ P017（FAPrompt `M041`）**：以 `M018` 替代低效滑窗 `M057`，以 `M020/M021` 遏制 Sec. 4.5 语义溢出，终结工业异常检测中 CLIP（语言）与 DINOv2（视觉检索）的双空间割裂！\n  - **P002（LogSAD `M004`）+ P003（ZeroCo `M007`）**：`M004` 解决 Appendix Table 10 揭示的“默认类名称歧义”痛点（额外 `+2.1 mIoU`），`M007` 为语义伪锚点提供双向互惠几何置信校验。\n  - **P018（Bayes-PFL `M043`）**：提示分布采样可缓解冻结视觉导致文本表征偏弱的问题。\n- **值得关注的相关工作 / 代码仓库**：`https://github.com/facebookresearch/dinov2`；关联 LiT（CVPR 2022）、MetaCLIP（ICLR 2024）、SigLIP（ICCV 2023）、MaskCLIP（ECCV 2022）。\n"
     }
   ],
   "modules": [
@@ -1288,9 +1412,349 @@ window.__DAILY_IDEA_DATA__ = {
       "problem": "用 Top-m_k 自相似补值定位可疑区并以 1.2/0.8 温和门控中间层，再与文本掩膜交集做连通域池化",
       "plugAndPlay": "高",
       "assumptions": "免训练版 VLPF* 可直接插拔提升 MuSc P-F1 +0.8%；反相可作 INP 抗污染屏蔽门控"
+    },
+    {
+      "id": "M051",
+      "name": "Coarse-to-Fine Cosine-Annealed Gaussian RBF Correspondence Loss（由粗到细余弦退火高斯 RBF 对应损失）",
+      "sourcePaper": "P022",
+      "category": "三、训练策略与目标函数",
+      "io": "源描述子 + 目标稠密特征图 + GT 坐标 + 训练进度 t/T -> 分布匹配交叉熵损失 L_sup",
+      "problem": "用高斯 RBF 分布交叉熵取代易在多峰下过平滑的 soft-argmax L2，σ 余弦退火（3→1）兼顾粗对齐与亚 Patch 精度",
+      "plugAndPlay": "高",
+      "assumptions": "仅训练期使用（不改推理结构）；10 epochs, bs=16, Adam lr=1e-4"
+    },
+    {
+      "id": "M052",
+      "name": "MNN-Delaunay Flow Anchoring Dense Self-Distillation（MNN+Delaunay 逐三角仿射稠密流与 BIC 锚定自蒸馏）",
+      "sourcePaper": "P022",
+      "category": "四、数据、对齐、Agent 与系统",
+      "io": "EMA 教师特征 (F_s^T, F_t^T) + 稀疏锚点 E +（可选）前景掩膜/框 -> 稠密伪对应集 P_self 与 L_self",
+      "problem": "MNN 叠加稀疏锚点做 Delaunay 分段仿射稠密流，经 k=15 过聚类与 BIC 合并并按锚点对筛选一致运动簇自蒸馏",
+      "plugAndPlay": "中",
+      "assumptions": "无需 3D 模板或深度先验；外挂 Geo-SC 可提 SPair-U +6.5，但核心滤噪仍依赖成对锚点"
+    },
+    {
+      "id": "M053",
+      "name": "Prototype-Residual Consensus Prompt Generator（原型残差显著性与 Top-k 组内共识提示生成器 CPG）",
+      "sourcePaper": "P023",
+      "category": "一、模型架构与表征",
+      "io": "冻结编码器多尺度特征 E_s + 可学习显著种子 -> 4 阶段显著图 M_s 与组内共识提示 P_Co",
+      "problem": "通过软分配原型残差聚类生成免外部 SOD 监督的显著图，再筛 Top-k 代表种子作动态卷积核映射回特征",
+      "plugAndPlay": "高",
+      "assumptions": "假设组内图像共享同一目标/正常背景分布；混入大量相同异常时会污染共识种子"
+    },
+    {
+      "id": "M054",
+      "name": "Consensus-Modulated FFT Visual Prompt Disperser（共识调制 FFT 高频视觉提示分发器 CPD）",
+      "sourcePaper": "P023",
+      "category": "二、注意力与高效推理",
+      "io": "嵌入提示 P_Em + FFT 高频提示 P_Hand + 共识提示 P_Co -> 分层视觉共识提示 P_S^n",
+      "problem": "共识提示加性注入嵌入与 FFT 高频特征并通道拼接，再以 Adaptive MLP 早注冻结编码层",
+      "plugAndPlay": "高",
+      "assumptions": "全套 VCP 仅 4.94M/19.02MB（r=8 版 3.34M）；纹理密集场景高频能量须与正常共识交叉约束"
+    },
+    {
+      "id": "M055",
+      "name": "Frozen DINOv2 + 2 Vision Blocks + `[CLS; avg-patch]` Alignment（冻结 DINOv2 双块适配与全局局部拼接对齐 `dino.txt`）",
+      "sourcePaper": "P024",
+      "category": "一、模型架构与表征",
+      "io": "图像 I + 开放文本提示词集 Q -> 全局向量 g (2D) + 稠密补丁向量 f'_p (D) + 文本向量 T_q (2D)",
+      "problem": "冻结 DINOv2 顶加 2 层可训练块适配域偏移，拼接 `[CLS; avg-patch]` 对齐文本并免 MaskCLIP 做稠密分割",
+      "plugAndPlay": "高",
+      "assumptions": "官方已集成 `torch.hub`；权重绑定 ViT-L/14（不互通 S/14 缓存），冻结视觉略降文本编码器质量"
+    },
+    {
+      "id": "M056",
+      "name": "Dual-Modality Text-Frequency ∩ Hierarchical-Image-Cluster Curation（文本频次×层级视觉聚类双模态数据筛选）",
+      "sourcePaper": "P024",
+      "category": "四、数据、对齐、Agent 与系统",
+      "io": "大规模原始图文对池 LVTD-2.3B -> 均衡高信息图文子集 (650M/epoch)",
+      "problem": "取 MetaCLIP 文本平衡（900M）与 3 级层级 k-means 视觉聚类平衡（1.5B）之交集，同时消除双模态长尾偏差",
+      "plugAndPlay": "中",
+      "assumptions": "全量运行需大算力离线聚类；轻量化平衡原则可直接迁入工业图文/合成样本池构建"
+    },
+    {
+      "id": "M057",
+      "name": "Non-Rectangular Multi-Scale Sliding-Window + K-Means Segmentation Smoothing（非矩形多尺度滑窗与 K-Means 语义平滑推理）",
+      "sourcePaper": "P024",
+      "category": "五、其他跨领域机制",
+      "io": "高分辨率原图 I + 冻结 dino.txt 模型 + 类别文本 -> 高分辨率密集分割图",
+      "problem": "~800 次非矩形多尺度裁剪（1%/10%/100% 面积，40 visits/px）聚合特征后再以 k=32 聚类中心零样本打标",
+      "plugAndPlay": "高",
+      "assumptions": "单张 A100 耗时约 10s/图，不适于在线质检；追求速度应替换为 P008 M018 JAFAR"
     }
   ],
   "reports": [
+    {
+      "id": "2027-01-01",
+      "file": "daily-ideas/2027-01-01.md",
+      "date": "2027-01-01",
+      "dayIndex": 8,
+      "title": "每日计算机论文 Idea 报告 · 2027-01-01（Day 8）",
+      "summary": "今日三篇分别聚焦**通用语义对应（MARCO, CVPR 2026 Oral）**、**协同显著性提示微调（VCP, CVPR 2025）**与**DINOv2 图文像素级对齐（`dino.txt`, CVPR 2025）**。整体呈**「局部模块可迁移」**：拒绝强拼三合一缝合怪，但 `P022 × P024` 共享同源 `DINOv2 ViT-L/14` 骨架可深度互补，且三篇共同强化了**“冻结强骨干 + 极轻量旁路/锚点扩散”**范式，并与历史知识库中的异常检测、高清上采样及活跃主线产生了极强的跨日化学反应。最推荐优先落地验证的是零训练、直接复用现有特征缓存的 **Idea 1（`FreqCon-DualRef`）**，以及升级 `running` 主线的 **Idea 2（`PromptINP-Dinomaly`）**。",
+      "verdict": "`局部模块可迁移`（三篇任务目标不同且 `P023` 基于 `SegFormer` 而 `P022`/`P024` 基于 `DINOv2 ViT-L/14`，不建议强行三合一拼装；但 `P022 × P024` 同源骨干可直接串联协同，且三篇的轻量化设计可精准补强历史知识库的多条主线与开放问题）。",
+      "newPapers": [
+        "P022",
+        "P023",
+        "P024"
+      ],
+      "reusedPapers": [
+        "P001",
+        "P002",
+        "P003",
+        "P008",
+        "P009",
+        "P013",
+        "P014",
+        "P015",
+        "P016",
+        "P017",
+        "P019",
+        "P020",
+        "P021"
+      ],
+      "ideasCount": 5,
+      "ideas": [
+        {
+          "key": "2027-01-01#idea-1",
+          "reportDate": "2027-01-01",
+          "index": 1,
+          "title": "`FreqCon-DualRef`（频域高频共识保护锁驱动的双参照 AnomalyDINO）",
+          "badges": [
+            "现有基线快验证",
+            "跨日联动"
+          ],
+          "lineage": "主干复用 `★` 收藏 `2026-12-29#idea-1`（AnomalyDINO `DINOv2-S/14 224px` + `P013` `M031` 跨图稀有度 + `P015` `M036` 图内正常原型）+ 融入今日 **`P023`**（`M053` 组内 Top-k 共识种子思路 + `M054` FFT 高频提示）+ 历史 **`P002`**（`M006` 正常验证集 Z-Score 校准）。",
+          "motivation": "双参照（跨图稀有度 + 图内原型）在抑制多晶硅正常晶粒误报时，仍存在一个微妙风险——**极其细微且局部对比度弱的真裂纹**若与周围背景特征接近，可能被双参照误判为“疑似正常”而遭到分数压制；与此同时，正常晶粒边界虽然在图像上也具高频响应，但它们在**正常电池片组内高频重复出现（高共识）**，而真裂纹恰恰具有**高 FFT 局部高频能量 + 低组内正常共识**的双重签名。",
+          "mermaid": "flowchart LR\n    I[\"ELPV / UCF-EL 原图与特征缓存\"] --> D[\"双参照主干 (AnomalyDINO + M031 + M036)\"]\n    I --> F[\"FFT 局部高频能量图 (P023 / M054)\"]\n    I --> C[\"正常参考组 Top-k 共识种子 (P023 / M053)\"]\n    F --> L{\"高频 + 低共识保护锁\"}\n    C --> L\n    D --> CAL[\"Z-Score 校准与受限抑噪门控 (P002 / M006)\"]\n    L -->|\"触发保护: 禁止抑噪\"| CAL\n    L -->|\"高共识纹理: 允许抑噪\"| CAL\n    CAL --> O[\"校准后异常图与图像分数\"]",
+          "scores": [
+            {
+              "label": "创新性",
+              "value": "⭐⭐⭐⭐☆（把 FFT 与组共识耦合为非对称抑噪保护锁，切中双参照误杀微裂纹痛点）"
+            },
+            {
+              "label": "工程可行性",
+              "value": "⭐⭐⭐⭐⭐（零训练、直接复用现有 S/14 缓存，一天内可跑完消融）"
+            },
+            {
+              "label": "算力/资源需求",
+              "value": "低（CPU 或任意单卡）"
+            },
+            {
+              "label": "主要风险与缓解方案",
+              "value": "FFT 对成像噪声与栅线边缘同样敏感 → 先做栅线周期频率带通滤除，并在独立开发集用 `M006` Z-Score 标定锁阈值。"
+            }
+          ],
+          "referencedPapers": [
+            "P002",
+            "P013",
+            "P015",
+            "P023"
+          ],
+          "referencedModules": [
+            "M006",
+            "M031",
+            "M036",
+            "M053",
+            "M054"
+          ],
+          "isCrossDay": true,
+          "bodyMarkdown": "- **来源血统**：主干复用 `★` 收藏 `2026-12-29#idea-1`（AnomalyDINO `DINOv2-S/14 224px` + `P013` `M031` 跨图稀有度 + `P015` `M036` 图内正常原型）+ 融入今日 **`P023`**（`M053` 组内 Top-k 共识种子思路 + `M054` FFT 高频提示）+ 历史 **`P002`**（`M006` 正常验证集 Z-Score 校准）。\n- **实验基础定位**：`复用现有基线`（零训练，直接读取现有 `DINOv2-S/14 224px` Poly 特征缓存与 ELPV / UCF-EL 原图，仅增加数十行轻量 NumPy/PyTorch FFT 高频能量与组共识保护锁脚本；单卡/CPU 均可分钟级跑通）。\n- **目标痛点与动机**：双参照（跨图稀有度 + 图内原型）在抑制多晶硅正常晶粒误报时，仍存在一个微妙风险——**极其细微且局部对比度弱的真裂纹**若与周围背景特征接近，可能被双参照误判为“疑似正常”而遭到分数压制；与此同时，正常晶粒边界虽然在图像上也具高频响应，但它们在**正常电池片组内高频重复出现（高共识）**，而真裂纹恰恰具有**高 FFT 局部高频能量 + 低组内正常共识**的双重签名。\n- **融合架构图**：\n\n```mermaid\nflowchart LR\n    I[\"ELPV / UCF-EL 原图与特征缓存\"] --> D[\"双参照主干 (AnomalyDINO + M031 + M036)\"]\n    I --> F[\"FFT 局部高频能量图 (P023 / M054)\"]\n    I --> C[\"正常参考组 Top-k 共识种子 (P023 / M053)\"]\n    F --> L{\"高频 + 低共识保护锁\"}\n    C --> L\n    D --> CAL[\"Z-Score 校准与受限抑噪门控 (P002 / M006)\"]\n    L -->|\"触发保护: 禁止抑噪\"| CAL\n    L -->|\"高共识纹理: 允许抑噪\"| CAL\n    CAL --> O[\"校准后异常图与图像分数\"]\n```\n\n- **超越简单拼接（1+1>2 化学反应）**：\n  - 不是把 FFT 高频图当作额外异常分支直接相加（那样会把多晶正常晶界全部误报为缺陷，见 `P023` 模块限制），而是把 `M053` 的“组内共识”与 `M054` 的“FFT 高频能量”耦合为**非对称保护锁（Asymmetric Protection Lock）**：**只有“高共识晶粒高频”才允许被双参照抑噪，而“高 FFT 高频 + 低组内共识”的疑似细裂纹会被硬性锁定保留原高分**，直接解决了双参照“抑噪误伤微裂纹”与 FFT“高频误报晶界”的互斥难题。\n- **最小可行实验与消融验证设计（MVP）**：\n  - **数据集 / 基准**：ELPV（固定组件 ID 分组划分，防同组件泄漏）+ UCF-EL（像素级细裂纹定位验证）。\n  - **对照基线**：原始 AnomalyDINO（`94.05%` 历史基线作参照）、`DualRef-RareINP`（`2026-12-29#idea-1` 原版无保护锁）。\n  - **关键指标**：Image AUROC、AP、FPR@95TPR、**细裂纹 Recall / 漏检数**、Pixel AUROC 与 AUPRO、额外推理耗时（ms/图）。\n  - **核心消融组**：(1) 仅 AnomalyDINO；(2) 双参照无锁；(3) 双参照 + 直接加 FFT 分数（预期晶粒误报暴升）；(4) 双参照 + 仅高频保护锁（无共识）；(5) **完整 `FreqCon-DualRef`（高频 + 低共识保护锁）**；(6) 同尺寸随机参考对照排除样本量增益。\n- **四维评估**：\n\n| 创新性 | 工程可行性 | 算力/资源需求 | 主要风险与缓解方案 |\n| :--- | :--- | :--- | :--- |\n| ⭐⭐⭐⭐☆（把 FFT 与组共识耦合为非对称抑噪保护锁，切中双参照误杀微裂纹痛点） | ⭐⭐⭐⭐⭐（零训练、直接复用现有 S/14 缓存，一天内可跑完消融） | 低（CPU 或任意单卡） | FFT 对成像噪声与栅线边缘同样敏感 → 先做栅线周期频率带通滤除，并在独立开发集用 `M006` Z-Score 标定锁阈值。 |"
+        },
+        {
+          "key": "2027-01-01#idea-2",
+          "reportDate": "2027-01-01",
+          "index": 2,
+          "title": "`PromptINP-Dinomaly`（共识与频域提示早注冻结编码器的 INP-SoftDinomaly）",
+          "badges": [
+            "跨日联动",
+            "活跃主线升级"
+          ],
+          "lineage": "直接升级网页端 `running` 活跃主线 `2026-12-29#idea-3`（**`P001`** `M001` 噪声瓶颈 + **`P015`** `M036` INP 提取器 / `M037` 去残差 ReLU 解码器 / `M038` 软挖掘损失）+ 融入今日 **`P023`**（`M053` CPG 共识提示生成 + `M054` CPD 自适应 MLP 分发）+ 历史 **`P021`**（`M050` 反相 VPK 抗污染门控）。",
+          "motivation": "当前 `INP-SoftDinomaly` 仍停留在 `P023` 指出的经典三阶段盲区——“先冻结编码 → 再提取正常原型 INP → 最后解码重建”。**编码器在前半程毫无正常共识与高频边界指引**，遇到与多晶背景对比微弱的细裂纹时，异常信号在进入解码器之前就已经被粗粒度注意力平均稀释；同时若待测图含较明显缺陷，直接从待测图提取的原型种子可能混入异常。",
+          "mermaid": "flowchart LR\n    I[\"待测图 + 正常参考小批\"] --> E1[\"冻结 DINOv2-R 前段编码块\"]\n    E1 --> VPK[\"反相 VPK 抗污染掩膜 (P021 / M050)\"]\n    E1 --> CPG[\"CPG 共识种子提取 (P023 / M053)\"]\n    VPK --> CPG\n    I --> FFT[\"FFT 高频手工提示 (P023 / M054)\"]\n    CPG --> CPD[\"CPD 自适应 MLP 早注分发 (P023 / M054)\"]\n    FFT --> CPD\n    CPD --> E2[\"冻结 DINOv2-R 后段编码块\"]\n    E2 --> NB[\"噪声瓶颈 + 去残差 INP 解码 (P001 / M001 + P015 / M037)\"]\n    NB --> L[\"软挖掘重建误差与异常图 (P015 / M038)\"]",
+          "scores": [
+            {
+              "label": "创新性",
+              "value": "⭐⭐⭐⭐⭐（首次将 VCP 的编码-共识双向交互迁移进无监督异常检测并结合反相 VPK 净化）"
+            },
+            {
+              "label": "工程可行性",
+              "value": "⭐⭐⭐⭐☆（仅增 `<3M` 可调参数，直接复用 `INP-SoftDinomaly` 代码主干）"
+            },
+            {
+              "label": "算力/资源需求",
+              "value": "中（单卡 RTX 3090 可训练，`bs=1` 推理轻量）"
+            },
+            {
+              "label": "主要风险与缓解方案",
+              "value": "训练期若提示模块容量过大可能“绕过瓶颈”产生恒等映射 → 严格限制缩减比（如 `r=8`）并保留 `M001` 随机失活噪声瓶颈。"
+            }
+          ],
+          "referencedPapers": [
+            "P001",
+            "P015",
+            "P021",
+            "P023"
+          ],
+          "referencedModules": [
+            "M001",
+            "M036",
+            "M037",
+            "M038",
+            "M050",
+            "M053",
+            "M054"
+          ],
+          "isCrossDay": true,
+          "bodyMarkdown": "- **来源血统**：直接升级网页端 `running` 活跃主线 `2026-12-29#idea-3`（**`P001`** `M001` 噪声瓶颈 + **`P015`** `M036` INP 提取器 / `M037` 去残差 ReLU 解码器 / `M038` 软挖掘损失）+ 融入今日 **`P023`**（`M053` CPG 共识提示生成 + `M054` CPD 自适应 MLP 分发）+ 历史 **`P021`**（`M050` 反相 VPK 抗污染门控）。\n- **实验基础定位**：`复用现有训练主线（轻量扩展）`（在活跃主线 `INP-SoftDinomaly` 的冻结 `DINOv2-R` 编码器旁路挂载 `<3M` 可调提示参数，保留原解码与损失管线；单卡 RTX 3090 可训练，无需从头预训练骨干）。\n- **目标痛点与动机**：当前 `INP-SoftDinomaly` 仍停留在 `P023` 指出的经典三阶段盲区——“先冻结编码 → 再提取正常原型 INP → 最后解码重建”。**编码器在前半程毫无正常共识与高频边界指引**，遇到与多晶背景对比微弱的细裂纹时，异常信号在进入解码器之前就已经被粗粒度注意力平均稀释；同时若待测图含较明显缺陷，直接从待测图提取的原型种子可能混入异常。\n- **融合架构图**：\n\n```mermaid\nflowchart LR\n    I[\"待测图 + 正常参考小批\"] --> E1[\"冻结 DINOv2-R 前段编码块\"]\n    E1 --> VPK[\"反相 VPK 抗污染掩膜 (P021 / M050)\"]\n    E1 --> CPG[\"CPG 共识种子提取 (P023 / M053)\"]\n    VPK --> CPG\n    I --> FFT[\"FFT 高频手工提示 (P023 / M054)\"]\n    CPG --> CPD[\"CPD 自适应 MLP 早注分发 (P023 / M054)\"]\n    FFT --> CPD\n    CPD --> E2[\"冻结 DINOv2-R 后段编码块\"]\n    E2 --> NB[\"噪声瓶颈 + 去残差 INP 解码 (P001 / M001 + P015 / M037)\"]\n    NB --> L[\"软挖掘重建误差与异常图 (P015 / M038)\"]\n```\n\n- **超越简单拼接（1+1>2 化学反应）**：\n  - 将 `P023` 为 CoSOD 设计的“编码-共识即时交互”范式**重构为“编码-正常共识双向增强”**：用 `P021 M050` 的**反相 VPK**（屏蔽图内孤立异常 Patch）净化 `M053` 的共识种子，再与 FFT 高频特征一起由 `M054` 的 Adaptive MLP 提前注入冻结编码器中后层。如此，**正常区域被共识引导聚拢得更紧致，而微裂纹高频异常在进入 `M001/M037` 重建瓶颈前就被刻意“保留且放大”**，突破后置解码无法恢复丢失特征的物理天花板。\n- **最小可行实验与消融验证设计（MVP）**：\n  - **数据集 / 基准**：MVTec-AD（多类与 4-shot）、VisA、Real-IAD，并迁移至 UCF-EL 与 ELPV 组件分组协议。\n  - **对照基线**：`P001` Dinomaly、`P015` INP-Former、当前活跃主线 `INP-SoftDinomaly`（无早注提示）。\n  - **关键指标**：I-AUROC / I-AP / I-F1、P-AUROC / P-AP / **AUPRO**、可调参数量（M）、单图显存与吞吐（FPS）。\n  - **核心消融组**：(1) 无早注 `INP-SoftDinomaly`；(2) 仅早注 `P_Em`（等价 VPT/AdaptFormer）；(3) 早注 `P_Em + FFT`（无共识）；(4) 早注 `CPG + CPD`（无反相 VPK 净化）；(5) **完整 `PromptINP-Dinomaly`**；(6) 验证 Table 3 式 `Share / Unshare / Adaptive MLP` 参数效率权衡。\n- **四维评估**：\n\n| 创新性 | 工程可行性 | 算力/资源需求 | 主要风险与缓解方案 |\n| :--- | :--- | :--- | :--- |\n| ⭐⭐⭐⭐⭐（首次将 VCP 的编码-共识双向交互迁移进无监督异常检测并结合反相 VPK 净化） | ⭐⭐⭐⭐☆（仅增 `<3M` 可调参数，直接复用 `INP-SoftDinomaly` 代码主干） | 中（单卡 RTX 3090 可训练，`bs=1` 推理轻量） | 训练期若提示模块容量过大可能“绕过瓶颈”产生恒等映射 → 严格限制缩减比（如 `r=8`）并保留 `M001` 随机失活噪声瓶颈。 |"
+        },
+        {
+          "key": "2027-01-01#idea-3",
+          "reportDate": "2027-01-01",
+          "index": 3,
+          "title": "`JAFAR-DinoTxt-AD`（亚像素无滑窗开放词表 DINOv2-Text 统一分割与异常检测）",
+          "badges": [
+            "跳出导读",
+            "新基线探索"
+          ],
+          "lineage": "今日 **`P024`**（`M055` 冻结 DINOv2 双块拼接对齐，刻意弃用超慢的 `M057` 滑窗）+ 历史 **`P008`**（`M018` JAFAR 0.7M 无 Value 凸组合上采样器）+ 历史 **`P009`**（`M020` 作用域相关掩膜 / `M021` DINO 低温相关性重构）+ 可插拔历史 **`P017`**（`M041` 复合正交细粒度异常提示思路）与呼应 `★` 收藏 `JAFAR-DiffDual`。",
+          "motivation": "当前零样本/开放词表异常检测（如 FAPrompt / RareCLIP）全部建立在 **CLIP** 空间上，导致语言提示定位模糊、无法与 **DINOv2** 视觉最近邻检索共享同一特征度量空间；而今日的 `P024`（`dino.txt`）虽然打通了 DINOv2 与文本，却暴露出两大硬伤（Sec. 4.5）：(1) 为提分辨率引入的 800-crop 滑窗 `M057` 单张 A100 耗时高达 **10 秒**；(2) ADE20K 原始 `20.6 mIoU` 距 Oracle GT 掩膜上限 `38.9 mIoU` 差距巨大，主因是**上下文语义溢出**与粗网格混叠。",
+          "mermaid": "flowchart LR\n    I[\"高分辨率原图 I\"] --> DT[\"冻结 dino.txt 视觉分支 (P024 / M055)\"]\n    T[\"细粒度正常/缺陷文本 (P017 / M041 思路)\"] --> TE[\"dino.txt 文本分支后半段 (P024 / M055)\"]\n    DT -->|\"低清 patch 特征 (保留 RoPE)\"| JF[\"JAFAR 0.7M 凸组合上采样 (P008 / M018)\"]\n    I --> JF\n    JF --> SR[\"作用域掩膜与 DINO Q+K 重构 (P009 / M020 + M021)\"]\n    SR --> DOT[\"统一 DINOv2 空间像素点乘与视觉检索融合\"]\n    TE --> DOT\n    DOT --> O[\"亚像素开放词表分割图 / 零样本异常热力图\"]",
+          "scores": [
+            {
+              "label": "创新性",
+              "value": "⭐⭐⭐⭐⭐（用凸组合上采样+作用域重构终结 CLIP/DINO 双空间割裂并提速 500×）"
+            },
+            {
+              "label": "工程可行性",
+              "value": "⭐⭐⭐⭐☆（全程免训练 `torch.hub` 可直载，需新建 `ViT-L/14` 推理脚本）"
+            },
+            {
+              "label": "算力/资源需求",
+              "value": "中（单卡 RTX 3090 可跑；先在 `56²/112²` 起步控显存）"
+            },
+            {
+              "label": "主要风险与缓解方案",
+              "value": "`dino.txt` 预训练偏向自然场景且无微缺陷词对齐（且文本 MTEB 低 CLIP 4.2%）→ 在工业端使用 `P002 M004` 描述性词表并做双分支验证，若 JAFAR 权重仅发布于基础 DINOv2-L 而非 reg4-dinotxt 变体，先验证线性投影兼容性。"
+            }
+          ],
+          "referencedPapers": [
+            "P002",
+            "P008",
+            "P009",
+            "P017",
+            "P024"
+          ],
+          "referencedModules": [
+            "M004",
+            "M018",
+            "M020",
+            "M021",
+            "M041",
+            "M055",
+            "M057"
+          ],
+          "isCrossDay": true,
+          "bodyMarkdown": "- **来源血统**：今日 **`P024`**（`M055` 冻结 DINOv2 双块拼接对齐，刻意弃用超慢的 `M057` 滑窗）+ 历史 **`P008`**（`M018` JAFAR 0.7M 无 Value 凸组合上采样器）+ 历史 **`P009`**（`M020` 作用域相关掩膜 / `M021` DINO 低温相关性重构）+ 可插拔历史 **`P017`**（`M041` 复合正交细粒度异常提示思路）与呼应 `★` 收藏 `JAFAR-DiffDual`。\n- **实验基础定位**：`需新建基线探索（低门槛免训练推理）`（可直接通过 `torch.hub` 加载官方 `dinov2_vitl14_reg4_dinotxt_tet1280d20h24l` 与 JAFAR 权重；**注意 `ViT-L/14` 与现有 `S/14` 缓存不互通**，但推理完全免训练，单卡 RTX 3090 可直接验证）。\n- **目标痛点与动机**：当前零样本/开放词表异常检测（如 FAPrompt / RareCLIP）全部建立在 **CLIP** 空间上，导致语言提示定位模糊、无法与 **DINOv2** 视觉最近邻检索共享同一特征度量空间；而今日的 `P024`（`dino.txt`）虽然打通了 DINOv2 与文本，却暴露出两大硬伤（Sec. 4.5）：(1) 为提分辨率引入的 800-crop 滑窗 `M057` 单张 A100 耗时高达 **10 秒**；(2) ADE20K 原始 `20.6 mIoU` 距 Oracle GT 掩膜上限 `38.9 mIoU` 差距巨大，主因是**上下文语义溢出**与粗网格混叠。\n- **融合架构图**：\n\n```mermaid\nflowchart LR\n    I[\"高分辨率原图 I\"] --> DT[\"冻结 dino.txt 视觉分支 (P024 / M055)\"]\n    T[\"细粒度正常/缺陷文本 (P017 / M041 思路)\"] --> TE[\"dino.txt 文本分支后半段 (P024 / M055)\"]\n    DT -->|\"低清 patch 特征 (保留 RoPE)\"| JF[\"JAFAR 0.7M 凸组合上采样 (P008 / M018)\"]\n    I --> JF\n    JF --> SR[\"作用域掩膜与 DINO Q+K 重构 (P009 / M020 + M021)\"]\n    SR --> DOT[\"统一 DINOv2 空间像素点乘与视觉检索融合\"]\n    TE --> DOT\n    DOT --> O[\"亚像素开放词表分割图 / 零样本异常热力图\"]\n```\n\n- **超越简单拼接（1+1>2 化学反应）**：\n  - 三个模块精确咬合互救：`P008 M018` 的**无 Value 凸组合特性**既严守 `dino.txt` 已对齐好的 `patch ↔ text_half` 度量空间（零微调零域偏移！），又以 ~16ms（`224²` 仅 1.1GB，若 `56²` 仅 4ms）取代 ~10s 的 `M057` 滑窗实现 **>500× 提速**；随后 `P009 M020/M021` 切断跨物体语义泄漏，直取 `dino.txt` Sec. 4.5 指出的 `20.6 → 38.9 mIoU` 巨大鸿沟；最终首次在同一 DINOv2 空间无缝统一“语言语义证据”与“视觉检索证据”。\n- **最小可行实验与消融验证设计（MVP）**：\n  - **数据集 / 基准**：(a) 开放词表分割验证 ADE20K / Cityscapes / VOC（对照 `dino.txt` Table 6）；(b) 零样本/少样本异常定位验证 MVTec-AD / VisA / UCF-EL（注意先检查 `dino.txt` 对细裂纹文本的响应上限，避免类名称模糊）。\n  - **对照基线**：原生 `dino.txt`（单尺度）、`HR(dino.txt)`（`M057` 800-crop 滑窗）、CLIP+MaskCLIP+JAFAR（`P008` Table 3 基线）。\n  - **关键指标**：分割 mIoU、单图耗时（ms/图）与峰值显存（GB）；异常检测 I-AUROC / P-AUROC / **AUPRO / P-AP**。\n  - **核心消融组**：(1) 原生 `dino.txt`；(2) 双线性插值上采样；(3) `dino.txt + M057` 滑窗；(4) `dino.txt + JAFAR`（先证凸组合保留对齐并提速 >500×）；(5) **`dino.txt + JAFAR + M020/M021` 作用域软约束**。\n- **四维评估**：\n\n| 创新性 | 工程可行性 | 算力/资源需求 | 主要风险与缓解方案 |\n| :--- | :--- | :--- | :--- |\n| ⭐⭐⭐⭐⭐（用凸组合上采样+作用域重构终结 CLIP/DINO 双空间割裂并提速 500×） | ⭐⭐⭐⭐☆（全程免训练 `torch.hub` 可直载，需新建 `ViT-L/14` 推理脚本） | 中（单卡 RTX 3090 可跑；先在 `56²/112²` 起步控显存） | `dino.txt` 预训练偏向自然场景且无微缺陷词对齐（且文本 MTEB 低 CLIP 4.2%）→ 在工业端使用 `P002 M004` 描述性词表并做双分支验证，若 JAFAR 权重仅发布于基础 DINOv2-L 而非 reg4-dinotxt 变体，先验证线性投影兼容性。 |"
+        },
+        {
+          "key": "2027-01-01#idea-4",
+          "reportDate": "2027-01-01",
+          "index": 4,
+          "title": "`TextAnchor-MARCO`（开放词表自锚定的无关键点稠密语义对应学习）",
+          "badges": [
+            "自由发散",
+            "顶会潜力"
+          ],
+          "lineage": "今日 **`P022`**（`M051` 退火高斯 RBF 损失 + `M052` MNN+Delaunay 逐三角仿射稠密流与 BIC 锚定自蒸馏）+ 今日 **`P024`**（`M055` 同源 `DINOv2 ViT-L/14` 像素级开放词表图文对齐）+ 历史 **`P003`**（`M007` 未归一化双向互惠峰值置信）+ 历史 **`P002`**（`M004` 离线部件词表生成思路）。",
+          "motivation": "`P022`（MARCO, CVPR 2026 Oral）在论文结语 Sec. 5 中**亲口指出了自身最大的未解天花板**——虽然 `M052` 将不足 20 个关键点扩展为 ~13k 条稠密伪对应，但 BIC 运动一致簇过滤**仍必须依赖人工标注的成对 GT 关键点 $(p_i^s, p_i^t)$**！这导致模型无法扩展到海量无关键点标注的互联网图像对，也限制了对 MP-100 中 `table (23.9)` 等对称/歧义类别的语义消歧能力。",
+          "mermaid": "flowchart LR\n    P[\"无关键点标注图像对 (Is, It)\"] --> M4[\"离线部件词表生成 (P002 / M004)\"]\n    M4 --> DT[\"同源 dino.txt 像素语义对齐 (P024 / M055)\"]\n    P --> DT\n    DT --> ANC[\"语义部件质心伪锚点 + 双向互惠置信过滤 (P003 / M007)\"]\n    P --> EMA[\"MARCO EMA 教师特征 (P022)\"]\n    EMA --> DEL[\"MNN + Delaunay 稠密流与 BIC 聚类 (P022 / M052)\"]\n    ANC -->|\"零人工 GT 语义锚点\"| DEL\n    DEL --> STU[\"学生适配与退火高斯 RBF 监督 (P022 / M051)\"]\n    STU --> O[\"无关键点标注通用稠密对应模型\"]",
+          "scores": [
+            {
+              "label": "创新性",
+              "value": "⭐⭐⭐⭐⭐（直击 CVPR 2026 Oral 结语钦定的核心未来工作，具备独立顶会论文潜力）"
+            },
+            {
+              "label": "工程可行性",
+              "value": "⭐⭐⭐☆☆（需整合 `visinf/MARCO` 与 `dinov2` 官方仓并设计自动部件词表缓存）"
+            },
+            {
+              "label": "算力/资源需求",
+              "value": "中至高（单卡 4090/3090 可做 SPair 级验证；大尺度扩张需多卡）"
+            },
+            {
+              "label": "主要风险与缓解方案",
+              "value": "`dino.txt` 对“左/右”镜像对称部件同样可能混淆 → 结合 `P022` Delaunay 几何拓扑一致性与 `M007` 双向互惠置信双滤，仅保留高唯一性语义锚点。"
+            }
+          ],
+          "referencedPapers": [
+            "P002",
+            "P003",
+            "P022",
+            "P024"
+          ],
+          "referencedModules": [
+            "M004",
+            "M007",
+            "M051",
+            "M052",
+            "M055"
+          ],
+          "isCrossDay": true,
+          "bodyMarkdown": "- **来源血统**：今日 **`P022`**（`M051` 退火高斯 RBF 损失 + `M052` MNN+Delaunay 逐三角仿射稠密流与 BIC 锚定自蒸馏）+ 今日 **`P024`**（`M055` 同源 `DINOv2 ViT-L/14` 像素级开放词表图文对齐）+ 历史 **`P003`**（`M007` 未归一化双向互惠峰值置信）+ 历史 **`P002`**（`M004` 离线部件词表生成思路）。\n- **实验基础定位**：`需新建基线探索（纯学术顶会方向）`（脱离当前工业检测项目束缚，直接基于 `visinf/MARCO` 与 `facebookresearch/dinov2` 官方代码仓构建；两者同为 `DINOv2 ViT-L/14`，可免去双编码器冗余，单卡 RTX 4090/3090 上 10 epochs 训练可验证）。\n- **目标痛点与动机**：`P022`（MARCO, CVPR 2026 Oral）在论文结语 Sec. 5 中**亲口指出了自身最大的未解天花板**——虽然 `M052` 将不足 20 个关键点扩展为 ~13k 条稠密伪对应，但 BIC 运动一致簇过滤**仍必须依赖人工标注的成对 GT 关键点 $(p_i^s, p_i^t)$**！这导致模型无法扩展到海量无关键点标注的互联网图像对，也限制了对 MP-100 中 `table (23.9)` 等对称/歧义类别的语义消歧能力。\n- **融合架构图**：\n\n```mermaid\nflowchart LR\n    P[\"无关键点标注图像对 (Is, It)\"] --> M4[\"离线部件词表生成 (P002 / M004)\"]\n    M4 --> DT[\"同源 dino.txt 像素语义对齐 (P024 / M055)\"]\n    P --> DT\n    DT --> ANC[\"语义部件质心伪锚点 + 双向互惠置信过滤 (P003 / M007)\"]\n    P --> EMA[\"MARCO EMA 教师特征 (P022)\"]\n    EMA --> DEL[\"MNN + Delaunay 稠密流与 BIC 聚类 (P022 / M052)\"]\n    ANC -->|\"零人工 GT 语义锚点\"| DEL\n    DEL --> STU[\"学生适配与退火高斯 RBF 监督 (P022 / M051)\"]\n    STU --> O[\"无关键点标注通用稠密对应模型\"]\n```\n\n- **超越简单拼接（1+1>2 化学反应）**：\n  - `P022` 的核心瓶颈是“没有 GT 锚点就无法区分**一致但错误**的对称运动簇（例如左翼映射到右翼）”，而纯视觉 MNN 自己无法打破对称歧义（`Table 4` 证纯 MNN `52.5` 反低于冻结基线 `54.9`）。同源 `P024`（`dino.txt`）恰好能提供**具备全局与部位语义区分力的文本锚点**（如 `left/front wheel`、`head`、`handle`），再叠加 `P003 M007` 未归一化双向互惠峰值置信滤除低质量质心，**首次让 MARCO 的流锚定自蒸馏彻底摆脱人工关键点标注，形成自闭环的 Web 规模稠密对应学习引擎**。\n- **最小可行实验与消融验证设计（MVP）**：\n  - **数据集 / 基准**：在 **SPair-71k**（屏蔽 GT 关键点仅用图像对！）、**AP-10K** 与 **MP-100** 未见类/未见关键点上评估。\n  - **对照基线**：完全无监督的 `DINOv2+NN`、`SD+DINOv2`、`DIY-SC`，以及强监督上限原版 `MARCO`（`87.2 / 67.5`）。\n  - **关键指标**：SPair-71k / AP-10K / SPair-U / MP-100 的 **`PCK@0.01 / @0.05 / @0.10`**，伪锚点命中率与噪声估计（复现 `MARCO` Table 9 高斯扰动测试）。\n  - **核心消融组**：(1) 无 GT 锚点纯 MNN + Delaunay（验证对称坍缩）；(2) 仅 `dino.txt` 质心伪锚点；(3) `dino.txt` + `M007` 双向互惠置信过滤；(4) **全量 `TextAnchor-MARCO`（无监督训练 + 10% 少样本 GT 混合微调对照上限）**。\n- **四维评估**：\n\n| 创新性 | 工程可行性 | 算力/资源需求 | 主要风险与缓解方案 |\n| :--- | :--- | :--- | :--- |\n| ⭐⭐⭐⭐⭐（直击 CVPR 2026 Oral 结语钦定的核心未来工作，具备独立顶会论文潜力） | ⭐⭐⭐☆☆（需整合 `visinf/MARCO` 与 `dinov2` 官方仓并设计自动部件词表缓存） | 中至高（单卡 4090/3090 可做 SPair 级验证；大尺度扩张需多卡） | `dino.txt` 对“左/右”镜像对称部件同样可能混淆 → 结合 `P022` Delaunay 几何拓扑一致性与 `M007` 双向互惠置信双滤，仅保留高唯一性语义锚点。 |"
+        },
+        {
+          "key": "2027-01-01#idea-5",
+          "reportDate": "2027-01-01",
+          "index": 5,
+          "title": "`FlowWarp-HETMM`（非刚性稠密对应形变对齐的无训练工业异常检测）",
+          "badges": [
+            "反直觉突破",
+            "跨界迁移"
+          ],
+          "lineage": "今日 **`P022`**（预训练单骨干 MARCO `×4` 亚 Patch 特征 + `M052` Delaunay 逐三角仿射稠密流）+ 历史 **`P019`**（`M045` 双向互匹配 ATMM + `M046` PTS 困难正常边界压缩）+ 历史 **`P014`**（`M035` 网格码本 KL 语义对齐参考预选）+ 历史 **`P020`**（`M047` 长尾无监督保护）+ 历史 **`P016`**（`M039` 零阈值 Sparsemax 稀疏字典查询）。",
+          "motivation": "传统模板匹配工业异常检测（如 `P019` HETMM）有一个几乎没人质疑的默认前提——**“待测件与正常模板在空间上刚性对齐，只需在固定 $n\\times m$ 搜索窗里暴力找最近邻”**。一旦遇到柔性线缆弯曲、零件轻微旋转/透视偏移、或多视角姿态变化（Real-IAD、MVTec cable/screw/hazelnut、MVTec LOCO），大搜索窗会严重稀释异常并放过微小错位，而原生 ViT 的粗网格又让 `P019` Table 12 的 PRO 暴跌至 `88.7%`（vs CNN `96.4%`）。",
+          "mermaid": "flowchart LR\n    Q[\"非刚性/多视角待测件 Q\"] --> KL[\"语义对齐参考预选 + 长尾保护 (P014 / M035 + P020 / M047)\"]\n    KL --> MF[\"预训练 MARCO ×4 亚 Patch 特征 (P022)\"]\n    Q --> MF\n    MF --> WARP[\"MNN + Delaunay 分段仿射流对齐 (P022 / M052)\"]\n    WARP -->|\"对齐后模板特征 T_warped\"| ATM[\"极小窗双向互匹配 (P019 / M045 + P016 / M039)\"]\n    MF --> ATM\n    WARP -->|\"流场雅可比畸变图\"| FUSE[\"外观双残差 + 几何撕裂联合异常分\"]\n    ATM --> FUSE\n    FUSE --> O[\"抗形变结构与逻辑异常热力图\"]",
+          "scores": [
+            {
+              "label": "创新性",
+              "value": "⭐⭐⭐⭐⭐（跨界反转刚性模板假设，将 Delaunay 流扭曲与雅可比撕裂引入免训练工业 AD）"
+            },
+            {
+              "label": "工程可行性",
+              "value": "⭐⭐⭐☆☆（`MARCO` 与 `HETMM` 均免训练开源，但 Delaunay 扭曲与雅可比计算需小心边界退化）"
+            },
+            {
+              "label": "算力/资源需求",
+              "value": "中（单卡 RTX 3090 推理，预计算参考特征可加速）"
+            },
+            {
+              "label": "主要风险与缓解方案",
+              "value": "**核心风险**：过于自由的非刚性扭曲可能把大面积真实缺陷“对齐抹平” → 强制对局部仿射形变施加平滑正则并**保留雅可比畸变异常分**作为双重兜底，确保“抹平外观残差必然引爆几何畸变”。"
+            }
+          ],
+          "referencedPapers": [
+            "P014",
+            "P016",
+            "P019",
+            "P020",
+            "P022"
+          ],
+          "referencedModules": [
+            "M035",
+            "M039",
+            "M045",
+            "M046",
+            "M047",
+            "M052"
+          ],
+          "isCrossDay": true,
+          "bodyMarkdown": "- **来源血统**：今日 **`P022`**（预训练单骨干 MARCO `×4` 亚 Patch 特征 + `M052` Delaunay 逐三角仿射稠密流）+ 历史 **`P019`**（`M045` 双向互匹配 ATMM + `M046` PTS 困难正常边界压缩）+ 历史 **`P014`**（`M035` 网格码本 KL 语义对齐参考预选）+ 历史 **`P020`**（`M047` 长尾无监督保护）+ 历史 **`P016`**（`M039` 零阈值 Sparsemax 稀疏字典查询）。\n- **实验基础定位**：`需新建基线探索（跨界免训练推理）`（直接 `torch.hub.load(\"visinf/MARCO\", \"marco\")` 提取亚 Patch 特征与稠密流，全程零训练，`MARCO` 官方 `8.30 FPS @ 840p`；**目标场景刻意跳出刚性齐整的光伏片**，主攻柔性/旋转/视角变化剧烈的工业与逻辑异常数据集）。\n- **目标痛点与动机**：传统模板匹配工业异常检测（如 `P019` HETMM）有一个几乎没人质疑的默认前提——**“待测件与正常模板在空间上刚性对齐，只需在固定 $n\\times m$ 搜索窗里暴力找最近邻”**。一旦遇到柔性线缆弯曲、零件轻微旋转/透视偏移、或多视角姿态变化（Real-IAD、MVTec cable/screw/hazelnut、MVTec LOCO），大搜索窗会严重稀释异常并放过微小错位，而原生 ViT 的粗网格又让 `P019` Table 12 的 PRO 暴跌至 `88.7%`（vs CNN `96.4%`）。\n- **融合架构图**：\n\n```mermaid\nflowchart LR\n    Q[\"非刚性/多视角待测件 Q\"] --> KL[\"语义对齐参考预选 + 长尾保护 (P014 / M035 + P020 / M047)\"]\n    KL --> MF[\"预训练 MARCO ×4 亚 Patch 特征 (P022)\"]\n    Q --> MF\n    MF --> WARP[\"MNN + Delaunay 分段仿射流对齐 (P022 / M052)\"]\n    WARP -->|\"对齐后模板特征 T_warped\"| ATM[\"极小窗双向互匹配 (P019 / M045 + P016 / M039)\"]\n    MF --> ATM\n    WARP -->|\"流场雅可比畸变图\"| FUSE[\"外观双残差 + 几何撕裂联合异常分\"]\n    ATM --> FUSE\n    FUSE --> O[\"抗形变结构与逻辑异常热力图\"]\n```\n\n- **超越简单拼接（1+1>2 化学反应）**：\n  - **反直觉翻转**：把“扩大匹配搜索窗容忍形变”彻底反转成**“先用语义对应把模板非刚性扭曲对齐到待测件真实几何表面，再在极小窗口（如 `1×1` 或 `3×3`）执行双向互匹配”**！同时引发三重化学反应：(1) `MARCO` 的 `×4` 亚 Patch 特征直接修复 `P019` Table 12 原生 ViT 的 PRO 定位短板；(2) 外观对齐残差与**稠密流雅可比行列式/折叠畸变图**天然互补——正常弯曲产生平滑低畸变流，而**断裂/缺件/多余异物**会撕裂局部 Delaunay 三角形并激增雅可比畸变；(3) 保留 `M045` 的双向匹配特性，同时兼得结构与逻辑异常检测。\n- **最小可行实验与消融验证设计（MVP）**：\n  - **数据集 / 基准**：MVTec-AD（重点子集 `cable`, `screw`, `hazelnut`, `transistor`）、MVTec LOCO（结构+逻辑异常）、Real-IAD（多视角）。\n  - **对照基线**：原版 `P019` HETMM（`WResNet101` 与 `ViT-B/16`）、`AnomalyDINO`、刚性大窗口 `MARCO+ATMM`（不做形变对齐）。\n  - **关键指标**：Image AUROC、Pixel AUROC、**AUPRO**（重点验证 ViT 特征 PRO 是否从 `~89%` 跃升）、MVTec LOCO 结构/逻辑双分与单图耗时。\n  - **核心消融组**：(1) 原生 DINOv2 + `ATMM`；(2) `MARCO` 特征 + 刚性大窗 `ATMM`（隔离 `×4` 亚 Patch 增益）；(3) **`MARCO` + Delaunay 流对齐 + 极小窗 `ATMM`**；(4) 再叠雅可比畸变能量分支；(5) 叠加 `M039` Sparsemax 替代硬最近邻。\n- **四维评估**：\n\n| 创新性 | 工程可行性 | 算力/资源需求 | 主要风险与缓解方案 |\n| :--- | :--- | :--- | :--- |\n| ⭐⭐⭐⭐⭐（跨界反转刚性模板假设，将 Delaunay 流扭曲与雅可比撕裂引入免训练工业 AD） | ⭐⭐⭐☆☆（`MARCO` 与 `HETMM` 均免训练开源，但 Delaunay 扭曲与雅可比计算需小心边界退化） | 中（单卡 RTX 3090 推理，预计算参考特征可加速） | **核心风险**：过于自由的非刚性扭曲可能把大面积真实缺陷“对齐抹平” → 强制对局部仿射形变施加平滑正则并**保留雅可比畸变异常分**作为双重兜底，确保“抹平外观残差必然引爆几何畸变”。 |"
+        }
+      ],
+      "bodyMarkdown": "# 每日计算机论文 Idea 报告 · 2027-01-01（Day 8）\n\n> **今日总览**：今日三篇分别聚焦**通用语义对应（MARCO, CVPR 2026 Oral）**、**协同显著性提示微调（VCP, CVPR 2025）**与**DINOv2 图文像素级对齐（`dino.txt`, CVPR 2025）**。整体呈**「局部模块可迁移」**：拒绝强拼三合一缝合怪，但 `P022 × P024` 共享同源 `DINOv2 ViT-L/14` 骨架可深度互补，且三篇共同强化了**“冻结强骨干 + 极轻量旁路/锚点扩散”**范式，并与历史知识库中的异常检测、高清上采样及活跃主线产生了极强的跨日化学反应。最推荐优先落地验证的是零训练、直接复用现有特征缓存的 **Idea 1（`FreqCon-DualRef`）**，以及升级 `running` 主线的 **Idea 2（`PromptINP-Dinomaly`）**。\n\n---\n\n## 一、今日三篇论文速览与模块对比矩阵\n\n| ID | 论文标题 / 简题 | 会议/年份 | 核心领域 | 解决的核心痛点 | 提炼模块 ID | 信息完整度 | 详情笔记 |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n| P022 | MARCO: Navigating the Unseen Space of Semantic Correspondence | CVPR 2026 Oral (arXiv:2604.18267v1) | 语义对应 / 密集匹配 / 自蒸馏 | 稀疏关键点监督致表征坍缩且双编码器（950M）过于沉重 | M051, M052 | Full PDF | [P022 笔记](../knowledge-base/papers/P022_2027-01-01_marco.md) |\n| P023 | Visual Consensus Prompting for Co-Salient Object Detection | CVPR 2025 | 协同显著性检测 / 视觉提示微调 | 传统三阶段 CoSOD 共识无法早注编码器且全量微调伤预训练知识 | M053, M054 | Full PDF | [P023 笔记](../knowledge-base/papers/P023_2027-01-01_vcp.md) |\n| P024 | DINOv2 Meets Text: A Unified Framework for Image- and Pixel-Level Vision-Language Alignment | CVPR 2025 (arXiv:2412.16334v1) | 图文对齐 / 开放词表分割 / 基础模型 | DINOv2 缺语言接口且标准 LiT 对齐 `[CLS]` 毁坏密集像素分割 | M055, M056, M057 | Full PDF | [P024 笔记](../knowledge-base/papers/P024_2027-01-01_dino-txt.md) |\n\n---\n\n## 二、今日三篇组合可行性诊断（Anti-Forcing 评估）\n\n- **总体判定**：`局部模块可迁移`（三篇任务目标不同且 `P023` 基于 `SegFormer` 而 `P022`/`P024` 基于 `DINOv2 ViT-L/14`，不建议强行三合一拼装；但 `P022 × P024` 同源骨干可直接串联协同，且三篇的轻量化设计可精准补强历史知识库的多条主线与开放问题）。\n- **逐对兼容性分析**：\n\n| 论文组合对 | 兼容性评级 | 真互补 / 假拼接说明 | 接口与假设冲突点 |\n| :--- | :--- | :--- | :--- |\n| P022 × P023 | 底层思想可类比 | 两者均证明“冻结主干 + `<5%` 参数旁路”远胜全量微调（MARCO `67.5 vs 43.9`；VCP `0.774 vs 0.740`），且均为“稀疏种子/锚点 → 稠密扩散”。 | 骨干（DINOv2-L/14 vs SegFormer）与监督范式（关键点成对流 vs 组内 CoSOD 掩膜）差异大，不宜直接端到端拼接。 |\n| P022 × P024 | 局部模块可迁移 | **同源 `DINOv2 ViT-L/14` 骨架！** `P024` 像素级开放词表语言锚定可直击 `P022` Sec. 5 遗留的“仍依赖人工 GT 关键点作流簇锚点”瓶颈。 | `P022` 需保留亚 Patch 空间对齐，`P024` 文本编码器 MTEB 略弱（`-4.2%`），需叠加双向互惠置信滤噪。 |\n| P023 × P024 | 局部模块可迁移 | `P023` 的共识调制 FFT 高频提示（`M054`）可弥补 ViT 粗网格高频边缘缺失，`P024` 文本语义可帮 `P023` 摆脱“推理期必须输入同类别图组”约束。 | 需适配 SegFormer 多阶段特征接口与 ViT 柱状特征接口；多晶纹理高频能量并不等价异常，需共识门控。 |\n\n---\n\n## 三、核心创新 Idea 提案\n\n> 每日固定产出 **5 个分层 Idea 提案**，打破输入导读的思维锚定，严守 Anti-Forcing 原则（绝不硬拼凑数）。今日 5 个 Idea 全部显式跨日复用历史知识库资产，并主动避开网页端已放弃的失败方向。\n\n### Idea 1：`FreqCon-DualRef`（频域高频共识保护锁驱动的双参照 AnomalyDINO） `[现有基线快验证 | 跨日联动]`\n\n- **来源血统**：主干复用 `★` 收藏 `2026-12-29#idea-1`（AnomalyDINO `DINOv2-S/14 224px` + `P013` `M031` 跨图稀有度 + `P015` `M036` 图内正常原型）+ 融入今日 **`P023`**（`M053` 组内 Top-k 共识种子思路 + `M054` FFT 高频提示）+ 历史 **`P002`**（`M006` 正常验证集 Z-Score 校准）。\n- **实验基础定位**：`复用现有基线`（零训练，直接读取现有 `DINOv2-S/14 224px` Poly 特征缓存与 ELPV / UCF-EL 原图，仅增加数十行轻量 NumPy/PyTorch FFT 高频能量与组共识保护锁脚本；单卡/CPU 均可分钟级跑通）。\n- **目标痛点与动机**：双参照（跨图稀有度 + 图内原型）在抑制多晶硅正常晶粒误报时，仍存在一个微妙风险——**极其细微且局部对比度弱的真裂纹**若与周围背景特征接近，可能被双参照误判为“疑似正常”而遭到分数压制；与此同时，正常晶粒边界虽然在图像上也具高频响应，但它们在**正常电池片组内高频重复出现（高共识）**，而真裂纹恰恰具有**高 FFT 局部高频能量 + 低组内正常共识**的双重签名。\n- **融合架构图**：\n\n```mermaid\nflowchart LR\n    I[\"ELPV / UCF-EL 原图与特征缓存\"] --> D[\"双参照主干 (AnomalyDINO + M031 + M036)\"]\n    I --> F[\"FFT 局部高频能量图 (P023 / M054)\"]\n    I --> C[\"正常参考组 Top-k 共识种子 (P023 / M053)\"]\n    F --> L{\"高频 + 低共识保护锁\"}\n    C --> L\n    D --> CAL[\"Z-Score 校准与受限抑噪门控 (P002 / M006)\"]\n    L -->|\"触发保护: 禁止抑噪\"| CAL\n    L -->|\"高共识纹理: 允许抑噪\"| CAL\n    CAL --> O[\"校准后异常图与图像分数\"]\n```\n\n- **超越简单拼接（1+1>2 化学反应）**：\n  - 不是把 FFT 高频图当作额外异常分支直接相加（那样会把多晶正常晶界全部误报为缺陷，见 `P023` 模块限制），而是把 `M053` 的“组内共识”与 `M054` 的“FFT 高频能量”耦合为**非对称保护锁（Asymmetric Protection Lock）**：**只有“高共识晶粒高频”才允许被双参照抑噪，而“高 FFT 高频 + 低组内共识”的疑似细裂纹会被硬性锁定保留原高分**，直接解决了双参照“抑噪误伤微裂纹”与 FFT“高频误报晶界”的互斥难题。\n- **最小可行实验与消融验证设计（MVP）**：\n  - **数据集 / 基准**：ELPV（固定组件 ID 分组划分，防同组件泄漏）+ UCF-EL（像素级细裂纹定位验证）。\n  - **对照基线**：原始 AnomalyDINO（`94.05%` 历史基线作参照）、`DualRef-RareINP`（`2026-12-29#idea-1` 原版无保护锁）。\n  - **关键指标**：Image AUROC、AP、FPR@95TPR、**细裂纹 Recall / 漏检数**、Pixel AUROC 与 AUPRO、额外推理耗时（ms/图）。\n  - **核心消融组**：(1) 仅 AnomalyDINO；(2) 双参照无锁；(3) 双参照 + 直接加 FFT 分数（预期晶粒误报暴升）；(4) 双参照 + 仅高频保护锁（无共识）；(5) **完整 `FreqCon-DualRef`（高频 + 低共识保护锁）**；(6) 同尺寸随机参考对照排除样本量增益。\n- **四维评估**：\n\n| 创新性 | 工程可行性 | 算力/资源需求 | 主要风险与缓解方案 |\n| :--- | :--- | :--- | :--- |\n| ⭐⭐⭐⭐☆（把 FFT 与组共识耦合为非对称抑噪保护锁，切中双参照误杀微裂纹痛点） | ⭐⭐⭐⭐⭐（零训练、直接复用现有 S/14 缓存，一天内可跑完消融） | 低（CPU 或任意单卡） | FFT 对成像噪声与栅线边缘同样敏感 → 先做栅线周期频率带通滤除，并在独立开发集用 `M006` Z-Score 标定锁阈值。 |\n\n---\n\n### Idea 2：`PromptINP-Dinomaly`（共识与频域提示早注冻结编码器的 INP-SoftDinomaly） `[跨日联动 | 活跃主线升级]`\n\n- **来源血统**：直接升级网页端 `running` 活跃主线 `2026-12-29#idea-3`（**`P001`** `M001` 噪声瓶颈 + **`P015`** `M036` INP 提取器 / `M037` 去残差 ReLU 解码器 / `M038` 软挖掘损失）+ 融入今日 **`P023`**（`M053` CPG 共识提示生成 + `M054` CPD 自适应 MLP 分发）+ 历史 **`P021`**（`M050` 反相 VPK 抗污染门控）。\n- **实验基础定位**：`复用现有训练主线（轻量扩展）`（在活跃主线 `INP-SoftDinomaly` 的冻结 `DINOv2-R` 编码器旁路挂载 `<3M` 可调提示参数，保留原解码与损失管线；单卡 RTX 3090 可训练，无需从头预训练骨干）。\n- **目标痛点与动机**：当前 `INP-SoftDinomaly` 仍停留在 `P023` 指出的经典三阶段盲区——“先冻结编码 → 再提取正常原型 INP → 最后解码重建”。**编码器在前半程毫无正常共识与高频边界指引**，遇到与多晶背景对比微弱的细裂纹时，异常信号在进入解码器之前就已经被粗粒度注意力平均稀释；同时若待测图含较明显缺陷，直接从待测图提取的原型种子可能混入异常。\n- **融合架构图**：\n\n```mermaid\nflowchart LR\n    I[\"待测图 + 正常参考小批\"] --> E1[\"冻结 DINOv2-R 前段编码块\"]\n    E1 --> VPK[\"反相 VPK 抗污染掩膜 (P021 / M050)\"]\n    E1 --> CPG[\"CPG 共识种子提取 (P023 / M053)\"]\n    VPK --> CPG\n    I --> FFT[\"FFT 高频手工提示 (P023 / M054)\"]\n    CPG --> CPD[\"CPD 自适应 MLP 早注分发 (P023 / M054)\"]\n    FFT --> CPD\n    CPD --> E2[\"冻结 DINOv2-R 后段编码块\"]\n    E2 --> NB[\"噪声瓶颈 + 去残差 INP 解码 (P001 / M001 + P015 / M037)\"]\n    NB --> L[\"软挖掘重建误差与异常图 (P015 / M038)\"]\n```\n\n- **超越简单拼接（1+1>2 化学反应）**：\n  - 将 `P023` 为 CoSOD 设计的“编码-共识即时交互”范式**重构为“编码-正常共识双向增强”**：用 `P021 M050` 的**反相 VPK**（屏蔽图内孤立异常 Patch）净化 `M053` 的共识种子，再与 FFT 高频特征一起由 `M054` 的 Adaptive MLP 提前注入冻结编码器中后层。如此，**正常区域被共识引导聚拢得更紧致，而微裂纹高频异常在进入 `M001/M037` 重建瓶颈前就被刻意“保留且放大”**，突破后置解码无法恢复丢失特征的物理天花板。\n- **最小可行实验与消融验证设计（MVP）**：\n  - **数据集 / 基准**：MVTec-AD（多类与 4-shot）、VisA、Real-IAD，并迁移至 UCF-EL 与 ELPV 组件分组协议。\n  - **对照基线**：`P001` Dinomaly、`P015` INP-Former、当前活跃主线 `INP-SoftDinomaly`（无早注提示）。\n  - **关键指标**：I-AUROC / I-AP / I-F1、P-AUROC / P-AP / **AUPRO**、可调参数量（M）、单图显存与吞吐（FPS）。\n  - **核心消融组**：(1) 无早注 `INP-SoftDinomaly`；(2) 仅早注 `P_Em`（等价 VPT/AdaptFormer）；(3) 早注 `P_Em + FFT`（无共识）；(4) 早注 `CPG + CPD`（无反相 VPK 净化）；(5) **完整 `PromptINP-Dinomaly`**；(6) 验证 Table 3 式 `Share / Unshare / Adaptive MLP` 参数效率权衡。\n- **四维评估**：\n\n| 创新性 | 工程可行性 | 算力/资源需求 | 主要风险与缓解方案 |\n| :--- | :--- | :--- | :--- |\n| ⭐⭐⭐⭐⭐（首次将 VCP 的编码-共识双向交互迁移进无监督异常检测并结合反相 VPK 净化） | ⭐⭐⭐⭐☆（仅增 `<3M` 可调参数，直接复用 `INP-SoftDinomaly` 代码主干） | 中（单卡 RTX 3090 可训练，`bs=1` 推理轻量） | 训练期若提示模块容量过大可能“绕过瓶颈”产生恒等映射 → 严格限制缩减比（如 `r=8`）并保留 `M001` 随机失活噪声瓶颈。 |\n\n---\n\n### Idea 3：`JAFAR-DinoTxt-AD`（亚像素无滑窗开放词表 DINOv2-Text 统一分割与异常检测） `[跳出导读 | 新基线探索]`\n\n- **来源血统**：今日 **`P024`**（`M055` 冻结 DINOv2 双块拼接对齐，刻意弃用超慢的 `M057` 滑窗）+ 历史 **`P008`**（`M018` JAFAR 0.7M 无 Value 凸组合上采样器）+ 历史 **`P009`**（`M020` 作用域相关掩膜 / `M021` DINO 低温相关性重构）+ 可插拔历史 **`P017`**（`M041` 复合正交细粒度异常提示思路）与呼应 `★` 收藏 `JAFAR-DiffDual`。\n- **实验基础定位**：`需新建基线探索（低门槛免训练推理）`（可直接通过 `torch.hub` 加载官方 `dinov2_vitl14_reg4_dinotxt_tet1280d20h24l` 与 JAFAR 权重；**注意 `ViT-L/14` 与现有 `S/14` 缓存不互通**，但推理完全免训练，单卡 RTX 3090 可直接验证）。\n- **目标痛点与动机**：当前零样本/开放词表异常检测（如 FAPrompt / RareCLIP）全部建立在 **CLIP** 空间上，导致语言提示定位模糊、无法与 **DINOv2** 视觉最近邻检索共享同一特征度量空间；而今日的 `P024`（`dino.txt`）虽然打通了 DINOv2 与文本，却暴露出两大硬伤（Sec. 4.5）：(1) 为提分辨率引入的 800-crop 滑窗 `M057` 单张 A100 耗时高达 **10 秒**；(2) ADE20K 原始 `20.6 mIoU` 距 Oracle GT 掩膜上限 `38.9 mIoU` 差距巨大，主因是**上下文语义溢出**与粗网格混叠。\n- **融合架构图**：\n\n```mermaid\nflowchart LR\n    I[\"高分辨率原图 I\"] --> DT[\"冻结 dino.txt 视觉分支 (P024 / M055)\"]\n    T[\"细粒度正常/缺陷文本 (P017 / M041 思路)\"] --> TE[\"dino.txt 文本分支后半段 (P024 / M055)\"]\n    DT -->|\"低清 patch 特征 (保留 RoPE)\"| JF[\"JAFAR 0.7M 凸组合上采样 (P008 / M018)\"]\n    I --> JF\n    JF --> SR[\"作用域掩膜与 DINO Q+K 重构 (P009 / M020 + M021)\"]\n    SR --> DOT[\"统一 DINOv2 空间像素点乘与视觉检索融合\"]\n    TE --> DOT\n    DOT --> O[\"亚像素开放词表分割图 / 零样本异常热力图\"]\n```\n\n- **超越简单拼接（1+1>2 化学反应）**：\n  - 三个模块精确咬合互救：`P008 M018` 的**无 Value 凸组合特性**既严守 `dino.txt` 已对齐好的 `patch ↔ text_half` 度量空间（零微调零域偏移！），又以 ~16ms（`224²` 仅 1.1GB，若 `56²` 仅 4ms）取代 ~10s 的 `M057` 滑窗实现 **>500× 提速**；随后 `P009 M020/M021` 切断跨物体语义泄漏，直取 `dino.txt` Sec. 4.5 指出的 `20.6 → 38.9 mIoU` 巨大鸿沟；最终首次在同一 DINOv2 空间无缝统一“语言语义证据”与“视觉检索证据”。\n- **最小可行实验与消融验证设计（MVP）**：\n  - **数据集 / 基准**：(a) 开放词表分割验证 ADE20K / Cityscapes / VOC（对照 `dino.txt` Table 6）；(b) 零样本/少样本异常定位验证 MVTec-AD / VisA / UCF-EL（注意先检查 `dino.txt` 对细裂纹文本的响应上限，避免类名称模糊）。\n  - **对照基线**：原生 `dino.txt`（单尺度）、`HR(dino.txt)`（`M057` 800-crop 滑窗）、CLIP+MaskCLIP+JAFAR（`P008` Table 3 基线）。\n  - **关键指标**：分割 mIoU、单图耗时（ms/图）与峰值显存（GB）；异常检测 I-AUROC / P-AUROC / **AUPRO / P-AP**。\n  - **核心消融组**：(1) 原生 `dino.txt`；(2) 双线性插值上采样；(3) `dino.txt + M057` 滑窗；(4) `dino.txt + JAFAR`（先证凸组合保留对齐并提速 >500×）；(5) **`dino.txt + JAFAR + M020/M021` 作用域软约束**。\n- **四维评估**：\n\n| 创新性 | 工程可行性 | 算力/资源需求 | 主要风险与缓解方案 |\n| :--- | :--- | :--- | :--- |\n| ⭐⭐⭐⭐⭐（用凸组合上采样+作用域重构终结 CLIP/DINO 双空间割裂并提速 500×） | ⭐⭐⭐⭐☆（全程免训练 `torch.hub` 可直载，需新建 `ViT-L/14` 推理脚本） | 中（单卡 RTX 3090 可跑；先在 `56²/112²` 起步控显存） | `dino.txt` 预训练偏向自然场景且无微缺陷词对齐（且文本 MTEB 低 CLIP 4.2%）→ 在工业端使用 `P002 M004` 描述性词表并做双分支验证，若 JAFAR 权重仅发布于基础 DINOv2-L 而非 reg4-dinotxt 变体，先验证线性投影兼容性。 |\n\n---\n\n### Idea 4：`TextAnchor-MARCO`（开放词表自锚定的无关键点稠密语义对应学习） `[自由发散 | 顶会潜力]`\n\n- **来源血统**：今日 **`P022`**（`M051` 退火高斯 RBF 损失 + `M052` MNN+Delaunay 逐三角仿射稠密流与 BIC 锚定自蒸馏）+ 今日 **`P024`**（`M055` 同源 `DINOv2 ViT-L/14` 像素级开放词表图文对齐）+ 历史 **`P003`**（`M007` 未归一化双向互惠峰值置信）+ 历史 **`P002`**（`M004` 离线部件词表生成思路）。\n- **实验基础定位**：`需新建基线探索（纯学术顶会方向）`（脱离当前工业检测项目束缚，直接基于 `visinf/MARCO` 与 `facebookresearch/dinov2` 官方代码仓构建；两者同为 `DINOv2 ViT-L/14`，可免去双编码器冗余，单卡 RTX 4090/3090 上 10 epochs 训练可验证）。\n- **目标痛点与动机**：`P022`（MARCO, CVPR 2026 Oral）在论文结语 Sec. 5 中**亲口指出了自身最大的未解天花板**——虽然 `M052` 将不足 20 个关键点扩展为 ~13k 条稠密伪对应，但 BIC 运动一致簇过滤**仍必须依赖人工标注的成对 GT 关键点 $(p_i^s, p_i^t)$**！这导致模型无法扩展到海量无关键点标注的互联网图像对，也限制了对 MP-100 中 `table (23.9)` 等对称/歧义类别的语义消歧能力。\n- **融合架构图**：\n\n```mermaid\nflowchart LR\n    P[\"无关键点标注图像对 (Is, It)\"] --> M4[\"离线部件词表生成 (P002 / M004)\"]\n    M4 --> DT[\"同源 dino.txt 像素语义对齐 (P024 / M055)\"]\n    P --> DT\n    DT --> ANC[\"语义部件质心伪锚点 + 双向互惠置信过滤 (P003 / M007)\"]\n    P --> EMA[\"MARCO EMA 教师特征 (P022)\"]\n    EMA --> DEL[\"MNN + Delaunay 稠密流与 BIC 聚类 (P022 / M052)\"]\n    ANC -->|\"零人工 GT 语义锚点\"| DEL\n    DEL --> STU[\"学生适配与退火高斯 RBF 监督 (P022 / M051)\"]\n    STU --> O[\"无关键点标注通用稠密对应模型\"]\n```\n\n- **超越简单拼接（1+1>2 化学反应）**：\n  - `P022` 的核心瓶颈是“没有 GT 锚点就无法区分**一致但错误**的对称运动簇（例如左翼映射到右翼）”，而纯视觉 MNN 自己无法打破对称歧义（`Table 4` 证纯 MNN `52.5` 反低于冻结基线 `54.9`）。同源 `P024`（`dino.txt`）恰好能提供**具备全局与部位语义区分力的文本锚点**（如 `left/front wheel`、`head`、`handle`），再叠加 `P003 M007` 未归一化双向互惠峰值置信滤除低质量质心，**首次让 MARCO 的流锚定自蒸馏彻底摆脱人工关键点标注，形成自闭环的 Web 规模稠密对应学习引擎**。\n- **最小可行实验与消融验证设计（MVP）**：\n  - **数据集 / 基准**：在 **SPair-71k**（屏蔽 GT 关键点仅用图像对！）、**AP-10K** 与 **MP-100** 未见类/未见关键点上评估。\n  - **对照基线**：完全无监督的 `DINOv2+NN`、`SD+DINOv2`、`DIY-SC`，以及强监督上限原版 `MARCO`（`87.2 / 67.5`）。\n  - **关键指标**：SPair-71k / AP-10K / SPair-U / MP-100 的 **`PCK@0.01 / @0.05 / @0.10`**，伪锚点命中率与噪声估计（复现 `MARCO` Table 9 高斯扰动测试）。\n  - **核心消融组**：(1) 无 GT 锚点纯 MNN + Delaunay（验证对称坍缩）；(2) 仅 `dino.txt` 质心伪锚点；(3) `dino.txt` + `M007` 双向互惠置信过滤；(4) **全量 `TextAnchor-MARCO`（无监督训练 + 10% 少样本 GT 混合微调对照上限）**。\n- **四维评估**：\n\n| 创新性 | 工程可行性 | 算力/资源需求 | 主要风险与缓解方案 |\n| :--- | :--- | :--- | :--- |\n| ⭐⭐⭐⭐⭐（直击 CVPR 2026 Oral 结语钦定的核心未来工作，具备独立顶会论文潜力） | ⭐⭐⭐☆☆（需整合 `visinf/MARCO` 与 `dinov2` 官方仓并设计自动部件词表缓存） | 中至高（单卡 4090/3090 可做 SPair 级验证；大尺度扩张需多卡） | `dino.txt` 对“左/右”镜像对称部件同样可能混淆 → 结合 `P022` Delaunay 几何拓扑一致性与 `M007` 双向互惠置信双滤，仅保留高唯一性语义锚点。 |\n\n---\n\n### Idea 5：`FlowWarp-HETMM`（非刚性稠密对应形变对齐的无训练工业异常检测） `[反直觉突破 | 跨界迁移]`\n\n- **来源血统**：今日 **`P022`**（预训练单骨干 MARCO `×4` 亚 Patch 特征 + `M052` Delaunay 逐三角仿射稠密流）+ 历史 **`P019`**（`M045` 双向互匹配 ATMM + `M046` PTS 困难正常边界压缩）+ 历史 **`P014`**（`M035` 网格码本 KL 语义对齐参考预选）+ 历史 **`P020`**（`M047` 长尾无监督保护）+ 历史 **`P016`**（`M039` 零阈值 Sparsemax 稀疏字典查询）。\n- **实验基础定位**：`需新建基线探索（跨界免训练推理）`（直接 `torch.hub.load(\"visinf/MARCO\", \"marco\")` 提取亚 Patch 特征与稠密流，全程零训练，`MARCO` 官方 `8.30 FPS @ 840p`；**目标场景刻意跳出刚性齐整的光伏片**，主攻柔性/旋转/视角变化剧烈的工业与逻辑异常数据集）。\n- **目标痛点与动机**：传统模板匹配工业异常检测（如 `P019` HETMM）有一个几乎没人质疑的默认前提——**“待测件与正常模板在空间上刚性对齐，只需在固定 $n\\times m$ 搜索窗里暴力找最近邻”**。一旦遇到柔性线缆弯曲、零件轻微旋转/透视偏移、或多视角姿态变化（Real-IAD、MVTec cable/screw/hazelnut、MVTec LOCO），大搜索窗会严重稀释异常并放过微小错位，而原生 ViT 的粗网格又让 `P019` Table 12 的 PRO 暴跌至 `88.7%`（vs CNN `96.4%`）。\n- **融合架构图**：\n\n```mermaid\nflowchart LR\n    Q[\"非刚性/多视角待测件 Q\"] --> KL[\"语义对齐参考预选 + 长尾保护 (P014 / M035 + P020 / M047)\"]\n    KL --> MF[\"预训练 MARCO ×4 亚 Patch 特征 (P022)\"]\n    Q --> MF\n    MF --> WARP[\"MNN + Delaunay 分段仿射流对齐 (P022 / M052)\"]\n    WARP -->|\"对齐后模板特征 T_warped\"| ATM[\"极小窗双向互匹配 (P019 / M045 + P016 / M039)\"]\n    MF --> ATM\n    WARP -->|\"流场雅可比畸变图\"| FUSE[\"外观双残差 + 几何撕裂联合异常分\"]\n    ATM --> FUSE\n    FUSE --> O[\"抗形变结构与逻辑异常热力图\"]\n```\n\n- **超越简单拼接（1+1>2 化学反应）**：\n  - **反直觉翻转**：把“扩大匹配搜索窗容忍形变”彻底反转成**“先用语义对应把模板非刚性扭曲对齐到待测件真实几何表面，再在极小窗口（如 `1×1` 或 `3×3`）执行双向互匹配”**！同时引发三重化学反应：(1) `MARCO` 的 `×4` 亚 Patch 特征直接修复 `P019` Table 12 原生 ViT 的 PRO 定位短板；(2) 外观对齐残差与**稠密流雅可比行列式/折叠畸变图**天然互补——正常弯曲产生平滑低畸变流，而**断裂/缺件/多余异物**会撕裂局部 Delaunay 三角形并激增雅可比畸变；(3) 保留 `M045` 的双向匹配特性，同时兼得结构与逻辑异常检测。\n- **最小可行实验与消融验证设计（MVP）**：\n  - **数据集 / 基准**：MVTec-AD（重点子集 `cable`, `screw`, `hazelnut`, `transistor`）、MVTec LOCO（结构+逻辑异常）、Real-IAD（多视角）。\n  - **对照基线**：原版 `P019` HETMM（`WResNet101` 与 `ViT-B/16`）、`AnomalyDINO`、刚性大窗口 `MARCO+ATMM`（不做形变对齐）。\n  - **关键指标**：Image AUROC、Pixel AUROC、**AUPRO**（重点验证 ViT 特征 PRO 是否从 `~89%` 跃升）、MVTec LOCO 结构/逻辑双分与单图耗时。\n  - **核心消融组**：(1) 原生 DINOv2 + `ATMM`；(2) `MARCO` 特征 + 刚性大窗 `ATMM`（隔离 `×4` 亚 Patch 增益）；(3) **`MARCO` + Delaunay 流对齐 + 极小窗 `ATMM`**；(4) 再叠雅可比畸变能量分支；(5) 叠加 `M039` Sparsemax 替代硬最近邻。\n- **四维评估**：\n\n| 创新性 | 工程可行性 | 算力/资源需求 | 主要风险与缓解方案 |\n| :--- | :--- | :--- | :--- |\n| ⭐⭐⭐⭐⭐（跨界反转刚性模板假设，将 Delaunay 流扭曲与雅可比撕裂引入免训练工业 AD） | ⭐⭐⭐☆☆（`MARCO` 与 `HETMM` 均免训练开源，但 Delaunay 扭曲与雅可比计算需小心边界退化） | 中（单卡 RTX 3090 推理，预计算参考特征可加速） | **核心风险**：过于自由的非刚性扭曲可能把大面积真实缺陷“对齐抹平” → 强制对局部仿射形变施加平滑正则并**保留雅可比畸变异常分**作为双重兜底，确保“抹平外观残差必然引爆几何畸变”。 |\n\n---\n\n## 四、跨日知识库联动记录\n\n| 唤醒的历史资产 | 触发关联维度 | 如何在今日报告中被复用 / 为什么最终放弃 |\n| :--- | :--- | :--- |\n| **`P013` (`M031`) + `P015` (`M036`) + `P002` (`M006`)** | `★` 收藏 `2026-12-29#idea-1`（DualRef-RareINP） | 在 **Idea 1（`FreqCon-DualRef`）** 中作为主干，由 `P023 M053/M054` 提供高频+低共识非对称保护锁，避免双参照误杀微裂纹。 |\n| **`P001` (`M001`) + `P015` (`M036/M037/M038`) + `P021` (`M050`)** | 网页端 `running` 活跃主线 `2026-12-29#idea-3`（INP-SoftDinomaly） | 在 **Idea 2（`PromptINP-Dinomaly`）** 中被直接升级：用反相 `VPK` 净化 `P023 M053` 共识种子并经 `M054` 早注冻结编码器，打破三阶段盲区。 |\n| **`P008` (`M018`) + `P009` (`M020/M021`) + `P017` (`M041`)** | 痛点互补 & 接口兼容（`★` `JAFAR-DiffDual` 同源技术） | 在 **Idea 3（`JAFAR-DinoTxt-AD`）** 中以 0.7M 凸组合上采样替换 `P024 M057` 慢速滑窗（提速 >500×），用 `M020/M021` 遏制语义溢出。 |\n| **`P003` (`M007`) + `P002` (`M004`)** | 痛点互补（语义伪锚点纯度与词表精准度） | 在 **Idea 4（`TextAnchor-MARCO`）** 中协同 `P024 M055` 为 `P022 M052` 生成零人工关键点标注的高纯度语义锚点。 |\n| **`P019` (`M045/M046`) + `P014` (`M035`) + `P020` (`M047`) + `P016` (`M039`)** | 跨界反转与局限互补（治愈 ViT PRO 偏低） | 在 **Idea 5（`FlowWarp-HETMM`）** 中结合 `P022` `×4` 亚 Patch 特征与 Delaunay 仿射流，构建抗非刚性形变的免训练双向匹配检测器。 |\n| *主动规避：`2026-12-26#idea-2`（EASE G2L/SR on Poly）* | 网页端已标记 `rejected` | 今日未在多晶光伏主线上继续沿用 EASE 的 G2L/SR 硬前背景对比框架，转而采用基于正常参考组共识与 FFT 频域保护锁的思路。 |\n| *主动规避：`2026-12-27#idea-2`（`P007` / `M016`）* | 网页端已标记 `rejected` | 今日全篇 Idea 提案均不再引用位置去偏投影路径，避免在已放弃方向上重复消耗算力。 |\n| *主动规避：`2026-12-28#idea-1`（`P010` / `M024`）* | 网页端已标记 `rejected` | 今日全篇 Idea 提案均不再调用零样本 LoRA 通用异常检测器路线，转向统一 DINOv2-Text 开放空间与非刚性几何对齐新切口。 |\n\n---\n\n## 五、今日知识库增量日志\n\n- **新增论文**：`P022`（MARCO）、`P023`（VCP）、`P024`（`dino.txt`）→ 已追加至 [index.md](../knowledge-base/index.md)（累计 **24 篇**）。\n- **新增模块**：`M051`–`M057`（共 7 个高复用模块）→ 已追加至 [module-bank.md](../knowledge-base/module-bank.md)（累计 **57 个**）。\n- **PDF 本地归档**：3 篇原件均已归档至 `pdfs/2027.01.01/`（字节数 100% 校验一致，不纳入 Git 版本库）。\n- **下一步优先建议**：\n  1. **当日即可启动**：在现有 `DINOv2-S/14 224px` 缓存上先跑 **Idea 1（`FreqCon-DualRef`）** 的 6 组消融脚本，确认非对称频域+共识保护锁是否真正降低了细裂纹漏检；\n  2. **同步推进活跃主线**：在 `INP-SoftDinomaly` 代码中挂入 `r=8` 轻量 `CPG+CPD` 早注模块与反相 VPK 门控（**Idea 2**），对照可调参数增幅与 AUPRO 收益；\n  3. **探索性低成本探测**：单卡 `torch.hub` 拉取 `dino.txt` + `JAFAR`（**Idea 3**）或 `MARCO`（**Idea 5**），分别验证统一图文空间与非刚性对齐两个全新切口。\n"
+    },
     {
       "id": "2026-12-31",
       "file": "daily-ideas/2026-12-31.md",
@@ -2829,6 +3293,27 @@ window.__DAILY_IDEA_DATA__ = {
         "date": "2026-12-31"
       },
       {
+        "id": "P022",
+        "type": "paper",
+        "label": "P022 · MARCO",
+        "sublabel": "CVPR 2026 Oral (arXiv:2604.18267v1)",
+        "date": "2027-01-01"
+      },
+      {
+        "id": "P023",
+        "type": "paper",
+        "label": "P023 · VCP",
+        "sublabel": "CVPR 2025",
+        "date": "2027-01-01"
+      },
+      {
+        "id": "P024",
+        "type": "paper",
+        "label": "P024 · `dino.txt`",
+        "sublabel": "CVPR 2025 (arXiv:2412.16334v1)",
+        "date": "2027-01-01"
+      },
+      {
         "id": "M001",
         "type": "module",
         "label": "M001 · Noisy MLP Bottleneck",
@@ -3227,6 +3712,102 @@ window.__DAILY_IDEA_DATA__ = {
         "sublabel": "P021",
         "plugAndPlay": "高",
         "date": "2026-12-31"
+      },
+      {
+        "id": "M051",
+        "type": "module",
+        "label": "M051 · Coarse-to-Fine Cosine-Annealed Gaussian RBF Correspondence Loss",
+        "sublabel": "P022",
+        "plugAndPlay": "高",
+        "date": "2027-01-01"
+      },
+      {
+        "id": "M052",
+        "type": "module",
+        "label": "M052 · MNN-Delaunay Flow Anchoring Dense Self-Distillation",
+        "sublabel": "P022",
+        "plugAndPlay": "中",
+        "date": "2027-01-01"
+      },
+      {
+        "id": "M053",
+        "type": "module",
+        "label": "M053 · Prototype-Residual Consensus Prompt Generator",
+        "sublabel": "P023",
+        "plugAndPlay": "高",
+        "date": "2027-01-01"
+      },
+      {
+        "id": "M054",
+        "type": "module",
+        "label": "M054 · Consensus-Modulated FFT Visual Prompt Disperser",
+        "sublabel": "P023",
+        "plugAndPlay": "高",
+        "date": "2027-01-01"
+      },
+      {
+        "id": "M055",
+        "type": "module",
+        "label": "M055 · Frozen DINOv2 + 2 Vision Blocks + `[CLS; avg-patch]` Alignment",
+        "sublabel": "P024",
+        "plugAndPlay": "高",
+        "date": "2027-01-01"
+      },
+      {
+        "id": "M056",
+        "type": "module",
+        "label": "M056 · Dual-Modality Text-Frequency ∩ Hierarchical-Image-Cluster Curation",
+        "sublabel": "P024",
+        "plugAndPlay": "中",
+        "date": "2027-01-01"
+      },
+      {
+        "id": "M057",
+        "type": "module",
+        "label": "M057 · Non-Rectangular Multi-Scale Sliding-Window + K-Means Segmentation Smoothing",
+        "sublabel": "P024",
+        "plugAndPlay": "高",
+        "date": "2027-01-01"
+      },
+      {
+        "id": "2027-01-01#idea-1",
+        "type": "idea",
+        "label": "D8·Idea 1",
+        "sublabel": "`FreqCon",
+        "date": "2027-01-01",
+        "crossDay": true
+      },
+      {
+        "id": "2027-01-01#idea-2",
+        "type": "idea",
+        "label": "D8·Idea 2",
+        "sublabel": "`PromptINP",
+        "date": "2027-01-01",
+        "crossDay": true
+      },
+      {
+        "id": "2027-01-01#idea-3",
+        "type": "idea",
+        "label": "D8·Idea 3",
+        "sublabel": "`JAFAR",
+        "date": "2027-01-01",
+        "crossDay": true
+      },
+      {
+        "id": "2027-01-01#idea-4",
+        "type": "idea",
+        "label": "D8·Idea 4",
+        "sublabel": "`TextAnchor",
+        "date": "2027-01-01",
+        "crossDay": true
+      },
+      {
+        "id": "2027-01-01#idea-5",
+        "type": "idea",
+        "label": "D8·Idea 5",
+        "sublabel": "`FlowWarp",
+        "date": "2027-01-01",
+        "crossDay": true
       },
       {
         "id": "2026-12-31#idea-1",
@@ -3728,6 +4309,228 @@ window.__DAILY_IDEA_DATA__ = {
         "from": "P021",
         "to": "M050",
         "kind": "extracts",
+        "crossDay": false
+      },
+      {
+        "from": "P022",
+        "to": "M051",
+        "kind": "extracts",
+        "crossDay": false
+      },
+      {
+        "from": "P022",
+        "to": "M052",
+        "kind": "extracts",
+        "crossDay": false
+      },
+      {
+        "from": "P023",
+        "to": "M053",
+        "kind": "extracts",
+        "crossDay": false
+      },
+      {
+        "from": "P023",
+        "to": "M054",
+        "kind": "extracts",
+        "crossDay": false
+      },
+      {
+        "from": "P024",
+        "to": "M055",
+        "kind": "extracts",
+        "crossDay": false
+      },
+      {
+        "from": "P024",
+        "to": "M056",
+        "kind": "extracts",
+        "crossDay": false
+      },
+      {
+        "from": "P024",
+        "to": "M057",
+        "kind": "extracts",
+        "crossDay": false
+      },
+      {
+        "from": "M006",
+        "to": "2027-01-01#idea-1",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M031",
+        "to": "2027-01-01#idea-1",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M036",
+        "to": "2027-01-01#idea-1",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M053",
+        "to": "2027-01-01#idea-1",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M054",
+        "to": "2027-01-01#idea-1",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M001",
+        "to": "2027-01-01#idea-2",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M036",
+        "to": "2027-01-01#idea-2",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M037",
+        "to": "2027-01-01#idea-2",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M038",
+        "to": "2027-01-01#idea-2",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M050",
+        "to": "2027-01-01#idea-2",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M053",
+        "to": "2027-01-01#idea-2",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M054",
+        "to": "2027-01-01#idea-2",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M004",
+        "to": "2027-01-01#idea-3",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M018",
+        "to": "2027-01-01#idea-3",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M020",
+        "to": "2027-01-01#idea-3",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M021",
+        "to": "2027-01-01#idea-3",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M041",
+        "to": "2027-01-01#idea-3",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M055",
+        "to": "2027-01-01#idea-3",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M057",
+        "to": "2027-01-01#idea-3",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M004",
+        "to": "2027-01-01#idea-4",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M007",
+        "to": "2027-01-01#idea-4",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M051",
+        "to": "2027-01-01#idea-4",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M052",
+        "to": "2027-01-01#idea-4",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M055",
+        "to": "2027-01-01#idea-4",
+        "kind": "inspires",
+        "crossDay": false
+      },
+      {
+        "from": "M035",
+        "to": "2027-01-01#idea-5",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M039",
+        "to": "2027-01-01#idea-5",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M045",
+        "to": "2027-01-01#idea-5",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M046",
+        "to": "2027-01-01#idea-5",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M047",
+        "to": "2027-01-01#idea-5",
+        "kind": "inspires",
+        "crossDay": true
+      },
+      {
+        "from": "M052",
+        "to": "2027-01-01#idea-5",
+        "kind": "inspires",
         "crossDay": false
       },
       {
